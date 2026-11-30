@@ -52,7 +52,8 @@ duplicates are removed with `MOI.Utilities.canonical`.
 ## Interface
 
 The `.coefficients::AT` type must implement:
- * `AT()`
+ * `AT()`, or `P()` if `AT` is `LinearAlgebra.Transpose{T,P}` or
+   `LinearAlgebra.Adjoint{T,P}`
  * `MOI.empty(::AT)!`
  * [`MOI.Utilities.add_column`](@ref)
  * [`MOI.Utilities.set_number_of_rows`](@ref)
@@ -106,8 +107,18 @@ mutable struct MatrixOfConstraints{T,AT,BT,ST} <: MOI.ModelLike
     end
 end
 
+_new_coefficients(::Type{AT}) where {AT} = AT()
+
+function _new_coefficients(::Type{LinearAlgebra.Transpose{T,AT}}) where {T,AT}
+    return LinearAlgebra.Transpose{T,AT}(_new_coefficients(AT))
+end
+
+function _new_coefficients(::Type{LinearAlgebra.Adjoint{T,AT}}) where {T,AT}
+    return LinearAlgebra.Adjoint{T,AT}(_new_coefficients(AT))
+end
+
 function MatrixOfConstraints{T,AT,BT,ST}() where {T,AT,BT,ST}
-    return MatrixOfConstraints{T}(AT(), BT(), ST())
+    return MatrixOfConstraints{T}(_new_coefficients(AT), BT(), ST())
 end
 
 ###

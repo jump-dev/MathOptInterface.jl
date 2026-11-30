@@ -59,6 +59,14 @@ that the indexing is different unless `indexing` is `OneBasedIndexing`. In
 addition, `nz_added` is used to cache the number of non-zero terms that have
 been added to each column due to the incremental nature of `load_terms`.
 
+To store the matrix in the Compressed Sparse Row format instead, use
+`LinearAlgebra.Transpose{Tv,MutableSparseMatrixCSC{Tv,Ti,I}}` (or
+`LinearAlgebra.Adjoint` to store the conjugate of the coefficients) as the type
+of the coefficients of [`MatrixOfConstraints`](@ref). The parent matrix then
+has one column per constraint row and one row per variable. Its columns are
+appended as the functions are loaded, so `allocate_terms` and `final_touch` do
+nothing.
+
 The matrix is loaded in 5 steps:
 1) `MOI.empty!` is called.
 2) `MOI.Utilities.add_column` and `MOI.Utilities.allocate_terms` are called in
@@ -312,4 +320,124 @@ function extract_function(
         end
     end
     return func
+end
+
+function extract_function(
+    A::Union{LinearAlgebra.Transpose,LinearAlgebra.Adjoint},
+    rows::UnitRange,
+    constants::Vector{T},
+) where {T}
+    func = MOI.VectorAffineFunction(MOI.VectorAffineTerm{T}[], constants)
+    for (output_index, row) in enumerate(rows)
+        for term in extract_function(A, row, zero(T)).terms
+            push!(func.terms, MOI.VectorAffineTerm(output_index, term))
+        end
+    end
+    return func
+end
+
+# A `MutableSparseMatrixCSC` wrapped in a transpose stores the constraint matrix
+# row by row. Since `MatrixOfConstraints` loads the functions in the order of
+# their rows, each function is appended to the parent matrix as new columns, so
+# the terms do not need to be counted beforehand.
+
+const _TransposedMutableSparseMatrixCSC{Tv,Ti,I} = Union{
+    LinearAlgebra.Transpose{Tv,MutableSparseMatrixCSC{Tv,Ti,I}},
+    LinearAlgebra.Adjoint{Tv,MutableSparseMatrixCSC{Tv,Ti,I}},
+}
+
+_value_map(::LinearAlgebra.Transpose) = identity
+
+_value_map(::LinearAlgebra.Adjoint) = conj
+
+MOI.empty!(A::_TransposedMutableSparseMatrixCSC) = MOI.empty!(parent(A))
+
+function add_column(A::_TransposedMutableSparseMatrixCSC)
+    parent(A).m += 1
+    return
+end
+
+function add_columns(A::_TransposedMutableSparseMatrixCSC, n)
+    parent(A).m += n
+    return
+end
+
+function set_number_of_rows(A::_TransposedMutableSparseMatrixCSC, num_rows)
+    parent(A).n = num_rows
+    sizehint!(parent(A).colptr, num_rows + 1)
+    return
+end
+
+function allocate_terms(
+    ::_TransposedMutableSparseMatrixCSC,
+    index_map,
+    ::Union{MOI.ScalarAffineFunction,MOI.VectorAffineFunction},
+)
+    return
+end
+
+# End the columns of `A` up to column `col`.
+function _end_columns(A::MutableSparseMatrixCSC, col)
+    ptr = A.colptr[1] + length(A.rowval)
+    while length(A.colptr) <= col
+        push!(A.colptr, ptr)
+    end
+    return
+end
+
+# The terms of a canonical function are sorted by variable but the variable
+# indices of `index_map` may not be sorted in the same order.
+function _sort_column(A::MutableSparseMatrixCSC, col)
+    range = SparseArrays.nzrange(A, col)
+    if issorted(view(A.rowval, range))
+        return
+    end
+    perm = sortperm(view(A.rowval, range))
+    A.rowval[range] = A.rowval[range][perm]
+    A.nzval[range] = A.nzval[range][perm]
+    return
+end
+
+function load_terms(
+    A::_TransposedMutableSparseMatrixCSC,
+    index_map,
+    func::Union{MOI.ScalarAffineFunction,MOI.VectorAffineFunction},
+    offset::Int,
+)
+    B = parent(A)
+    if length(B.colptr) != offset + 1
+        error(
+            "The functions must be loaded in the order of their rows: " *
+            "expected an offset of $(length(B.colptr) - 1), got $offset.",
+        )
+    end
+    value_map = _value_map(A)
+    for term in func.terms
+        _end_columns(B, offset + _output_index(term) - 1)
+        row = index_map[_variable(term)].value
+        push!(B.rowval, _shift(row, OneBasedIndexing(), B.indexing))
+        push!(B.nzval, value_map(MOI.coefficient(term)))
+    end
+    last_col = offset + MOI.output_dimension(func)
+    _end_columns(B, last_col)
+    for col in (offset+1):last_col
+        _sort_column(B, col)
+    end
+    return
+end
+
+final_touch(::_TransposedMutableSparseMatrixCSC) = nothing
+
+function modify_coefficients(
+    A::_TransposedMutableSparseMatrixCSC{Tv},
+    row::Integer,
+    col::Integer,
+    new_coefficient::Tv,
+) where {Tv}
+    return modify_coefficients(
+        parent(A),
+        col,
+        row,
+        _value_map(A)(new_coefficient),
+    )
 end
