@@ -486,6 +486,26 @@ function MOI.supports_constraint(
     return false
 end
 
+struct ObjectiveConstraintDualStart <: MOI.AbstractModelAttribute end
+
+function MOI.get(
+    model::MOI.ModelLike,
+    ::MOI.Bridges.ObjectiveFunctionAttribute{ObjectiveConstraintDualStart},
+    bridge::MOI.Bridges.Objective.SlackBridge,
+)
+    return MOI.get(model, MOI.ConstraintDualStart(), bridge.constraint)
+end
+
+function MOI.set(
+    model::MOI.ModelLike,
+    ::MOI.Bridges.ObjectiveFunctionAttribute{ObjectiveConstraintDualStart},
+    bridge::MOI.Bridges.Objective.SlackBridge,
+    value,
+)
+    MOI.set(model, MOI.ConstraintDualStart(), bridge.constraint, value)
+    return
+end
+
 function test_objective_start_in_bridge_context()
     inner = MOI.Utilities.UniversalFallback(VariableObjectiveModel{Float64}())
     model = MOI.Bridges.LazyBridgeOptimizer(inner)
@@ -530,6 +550,15 @@ function test_objective_start_in_bridge_context()
     @test MOI.get(inner, MOI.VariablePrimalStart(), bridge.slack) == 11.0
     @test MOI.get(inner, MOI.ConstraintPrimalStart(), native_child) == 0.0
     @test MOI.get(inner, MOI.ConstraintDualStart(), native_child) == 1.0
+    wrapped = MOI.Bridges.ObjectiveFunctionAttribute{
+        ObjectiveConstraintDualStart,
+        typeof(f),
+    }(
+        ObjectiveConstraintDualStart(),
+    )
+    @test MOI.get(model, wrapped) == -1.0
+    MOI.set(model, wrapped, -2.0)
+    @test MOI.get(inner, MOI.ConstraintDualStart(), native_child) == 2.0
     @test !MOI.is_valid(model, child)
     @test model.bridge_context.depth == 0
     return
