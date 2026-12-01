@@ -1664,6 +1664,34 @@ function test_duplicate_coefficient()
     return
 end
 
+function test_write_repeated_terms()
+    model = MPS.Model()
+    x = MOI.add_variable(model)
+    MOI.set(model, MOI.VariableName(), x, "x")
+    c = MOI.add_constraint(model, 1.0 * x, MOI.GreaterThan(1.0))
+    MOI.set(model, MOI.ConstraintName(), c, "c")
+    # Unlike `add_constraint`, setting `ConstraintFunction` does not merge terms
+    MOI.set(model, MOI.ConstraintFunction(), c, 1.0 * x + 1.0 * x)
+    f = 1.0 * x + 2.0 * x
+    MOI.set(model, MOI.ObjectiveSense(), MOI.MIN_SENSE)
+    MOI.set(model, MOI.ObjectiveFunction{typeof(f)}(), f)
+    @test sprint(write, model) ==
+          "NAME\n" *
+          "ROWS\n" *
+          " N  OBJ\n" *
+          " G  c\n" *
+          "COLUMNS\n" *
+          "    x         c         2\n" *
+          "    x         OBJ       3\n" *
+          "RHS\n" *
+          "    rhs       c         1\n" *
+          "RANGES\n" *
+          "BOUNDS\n" *
+          " FR bounds    x\n" *
+          "ENDATA\n"
+    return
+end
+
 function test_issue_2792()
     src = """
     NAME
