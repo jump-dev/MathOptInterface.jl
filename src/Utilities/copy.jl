@@ -534,11 +534,11 @@ function _copy_variables_with_set(dest, src)
         _build_copy_variables_with_set_cache(src, cache, S)
     end
     column(x::MOI.VariableIndex) = cache.variable_to_column[x]
-    start_column(x) = column(first(x[1]))
+    starts = Int[column(first(f)) for (f, _) in cache.variable_cones]
     current_column = 0
-    sort!(cache.variable_cones; by = start_column)
-    for (f, ci) in cache.variable_cones
-        offset = column(first(f)) - current_column - 1
+    for k in sortperm(starts)
+        f, ci = cache.variable_cones[k]
+        offset = starts[k] - current_column - 1
         if offset > 0
             dest_x = MOI.add_variables(dest, offset)
             for i in 1:offset
