@@ -256,5 +256,3 @@ function MOI.eval_hessian_lagrangian_product(
     end
     return
 end
-
-_has_objective(d::EvaluatorWithOracles) = _has_objective(d.inner)

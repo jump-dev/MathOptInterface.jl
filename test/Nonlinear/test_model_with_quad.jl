@@ -162,9 +162,13 @@ function test_evaluator_products()
     return
 end
 
+struct EmptyInnerEvaluator <: MOI.AbstractNLPEvaluator end
+
 function test_objective_sink_switching()
     model = Nonlinear.ModelWithQuad(Nonlinear.Model())
     x = MOI.add_variable(model)
+    wrapped = Nonlinear.EvaluatorWithQuad(model, EmptyInnerEvaluator())
+    @test !MOI.NLPBlockData(wrapped).has_objective
     @test model.objective_sink == Nonlinear._NONE
     f = MOI.ScalarQuadraticFunction(
         [MOI.ScalarQuadraticTerm(2.0, x, x)],
@@ -184,6 +188,7 @@ function test_objective_sink_switching()
     # cleared, including its Hessian entries.
     Nonlinear.set_objective(model, :(sin($x)))
     @test model.objective_sink == Nonlinear._INNER
+    @test MOI.NLPBlockData(wrapped).has_objective
     d = Nonlinear.Evaluator(model, Nonlinear.SparseReverseMode())
     MOI.initialize(d, [:Grad, :Jac, :Hess])
     @test MOI.eval_objective(d, [3.0]) == sin(3.0)
