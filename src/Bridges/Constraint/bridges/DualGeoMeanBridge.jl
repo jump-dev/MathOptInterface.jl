@@ -53,10 +53,10 @@ end
 
 function MOI.supports_constraint(
     ::Type{<:DualGeoMeanBridge{T}},
-    ::Type{<:MOI.AbstractVectorFunction},
+    F::Type{<:MOI.AbstractVectorFunction},
     ::Type{MOI.DualGeometricMeanCone},
 ) where {T}
-    return true
+    return MOI.Utilities.is_coefficient_type(F, T)
 end
 
 function MOI.Bridges.added_constrained_variable_types(

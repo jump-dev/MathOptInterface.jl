@@ -157,6 +157,33 @@ function test_constraint_primal_all_free_rows()
     return
 end
 
+# A vector function type for which `is_coefficient_type` is `false`, like a
+# function from a package that bridges it with its own bridge.
+struct _NotCoefficientFunction <: MOI.AbstractVectorFunction end
+
+function MOI.Utilities.is_coefficient_type(
+    ::Type{_NotCoefficientFunction},
+    ::Type,
+)
+    return false
+end
+
+function test_supports_constraint_is_coefficient_type()
+    S = MOI.HyperRectangle{Float64}
+    BT = MOI.Bridges.Constraint.SplitHyperRectangleBridge{Float64}
+    @test MOI.supports_constraint(BT, MOI.VectorOfVariables, S)
+    @test MOI.supports_constraint(BT, MOI.VectorAffineFunction{Float64}, S)
+    @test !MOI.supports_constraint(BT, MOI.VectorAffineFunction{Int}, S)
+    @test !MOI.supports_constraint(BT, _NotCoefficientFunction, S)
+    # The bridge optimizer must not try `concrete_bridge_type`, which would
+    # need `promote_operation(-, Float64, F, Vector{Float64})`.
+    model = MOI.Bridges.Constraint.SplitHyperRectangle{Float64}(
+        MOI.Utilities.Model{Float64}(),
+    )
+    @test !MOI.supports_constraint(model, _NotCoefficientFunction, S)
+    return
+end
+
 function test_basic_HyperRectangle()
     model = MOI.Bridges.Constraint.SplitHyperRectangle{Float64}(
         MOI.Utilities.Model{Float64}(),

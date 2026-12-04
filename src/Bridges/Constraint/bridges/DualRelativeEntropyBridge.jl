@@ -60,10 +60,10 @@ end
 
 function MOI.supports_constraint(
     ::Type{DualRelativeEntropyBridge{T}},
-    ::Type{<:MOI.AbstractVectorFunction},
+    F::Type{<:MOI.AbstractVectorFunction},
     ::Type{MOI.DualRelativeEntropyCone},
 ) where {T}
-    return true
+    return MOI.Utilities.is_coefficient_type(F, T)
 end
 
 function MOI.Bridges.added_constrained_variable_types(

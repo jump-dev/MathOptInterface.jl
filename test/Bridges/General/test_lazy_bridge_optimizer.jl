@@ -2745,6 +2745,39 @@ function test_bridge_unsupported_constraint()
     return
 end
 
+function test_supports_constraint_wrong_coefficient_type()
+    T = Float64
+    C = MOI.Bridges.Constraint
+    bridges = [
+        (C.DualGeoMeanBridge{T}, MOI.DualGeometricMeanCone),
+        (C.DualRelativeEntropyBridge{T}, MOI.DualRelativeEntropyCone),
+        (C.GeoMeanBridge{T}, MOI.GeometricMeanCone),
+        (C.GeoMeantoRelEntrBridge{T}, MOI.GeometricMeanCone),
+        (C.LogDetBridge{T}, MOI.LogDetConeTriangle),
+        (C.NormNuclearBridge{T}, MOI.NormNuclearCone),
+        (C.NormSpectralBridge{T}, MOI.NormSpectralCone),
+        (C.RelativeEntropyBridge{T}, MOI.RelativeEntropyCone),
+        (C.RootDetBridge{T}, MOI.RootDetConeTriangle),
+        (C.SetDotInverseScalingBridge{T}, MOI.Scaled{MOI.Nonnegatives}),
+        (C.SplitHyperRectangleBridge{T}, MOI.HyperRectangle{T}),
+        (C.SquareBridge{T}, MOI.PositiveSemidefiniteConeSquare),
+    ]
+    model = MOI.Bridges.full_bridge_optimizer(MOI.Utilities.Model{T}(), T)
+    for (BT, S) in bridges
+        @test MOI.supports_constraint(BT, MOI.VectorAffineFunction{T}, S)
+        for F in (
+            MOI.VectorAffineFunction{Int},
+            MOI.VectorAffineFunction{Complex{T}},
+            MOI.VectorQuadraticFunction{Int},
+        )
+            @test !MOI.supports_constraint(BT, F, S)
+            # This used to throw a `MethodError` in `concrete_bridge_type`
+            @test !MOI.supports_constraint(model, F, S)
+        end
+    end
+    return
+end
+
 end  # module
 
 TestBridgesLazyBridgeOptimizer.runtests()

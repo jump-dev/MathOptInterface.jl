@@ -60,10 +60,10 @@ end
 
 function MOI.supports_constraint(
     ::Type{NormSpectralBridge{T}},
-    ::Type{<:MOI.AbstractVectorFunction},
+    F::Type{<:MOI.AbstractVectorFunction},
     ::Type{MOI.NormSpectralCone},
 ) where {T}
-    return true
+    return MOI.Utilities.is_coefficient_type(F, T)
 end
 
 function MOI.Bridges.added_constrained_variable_types(
@@ -307,10 +307,10 @@ end
 
 function MOI.supports_constraint(
     ::Type{NormNuclearBridge{T}},
-    ::Type{<:MOI.AbstractVectorFunction},
+    F::Type{<:MOI.AbstractVectorFunction},
     ::Type{MOI.NormNuclearCone},
 ) where {T}
-    return true
+    return MOI.Utilities.is_coefficient_type(F, T)
 end
 
 function MOI.Bridges.added_constrained_variable_types(
