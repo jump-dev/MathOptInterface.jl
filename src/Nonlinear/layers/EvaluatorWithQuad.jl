@@ -70,9 +70,40 @@ function MOI.features_available(d::EvaluatorWithQuad)
     return filter(f -> f in (:Grad, :Jac, :JacVec, :Hess, :HessVec), features)
 end
 
+# Integer indices are ordinary decision columns. VariableIndex keys may also
+# refer to parameters owned by the inner model.
+struct _VariableValues{T,V<:AbstractVector{T},M} <: AbstractVector{T}
+    values::V
+    model::M
+end
+
+Base.size(x::_VariableValues) = size(x.values)
+Base.axes(x::_VariableValues) = axes(x.values)
+Base.getindex(x::_VariableValues, i::Int) = x.values[i]
+
+function Base.getindex(x::_VariableValues{T}, v::MOI.VariableIndex) where {T}
+    if x.model === nothing || checkbounds(Bool, x.values, v.value)
+        return x.values[v.value]
+    end
+    return MOI.get(
+        x.model,
+        MOI.ConstraintSet(),
+        _ParameterConstraint{T}(v.value),
+    ).value
+end
+
+_variable_values(x::AbstractVector) = _VariableValues(x, nothing)
+_variable_values(x::_VariableValues) = x
+
+function _variable_columns(d::EvaluatorWithQuad)
+    return axes(MOI.Utilities.variable_bounds(d.model).lower, 1)
+end
+
 function MOI.initialize(d::EvaluatorWithQuad, features::Vector{Symbol})
-    d.qp_nnzj = length(MOI.jacobian_structure(d.model.qp))
-    d.qp_nnzh = length(MOI.hessian_lagrangian_structure(d.model.qp))
+    d.qp_nnzj = length(MOI.jacobian_structure(d.model.qp, _variable_columns(d)))
+    d.qp_nnzh = length(
+        MOI.hessian_lagrangian_structure(d.model.qp, _variable_columns(d)),
+    )
     MOI.initialize(d.inner, features)
     return
 end
@@ -80,7 +111,8 @@ end
 function MOI.eval_objective(d::EvaluatorWithQuad{T}, x) where {T}
     sink = d.model.objective_sink
     if sink == _QUAD
-        value = MOI.eval_objective(d.model.qp, x)
+        value =
+            MOI.eval_objective(d.model.qp, _VariableValues(x, d.model.inner))
         return _objective_sign(MOI.get(d.model, MOI.ObjectiveSense())) * value
     elseif sink == _INNER
         return MOI.eval_objective(d.inner, x)
@@ -92,7 +124,11 @@ end
 function MOI.eval_objective_gradient(d::EvaluatorWithQuad{T}, grad, x) where {T}
     sink = d.model.objective_sink
     if sink == _QUAD
-        MOI.eval_objective_gradient(d.model.qp, grad, x)
+        MOI.eval_objective_gradient(
+            d.model.qp,
+            grad,
+            _VariableValues(x, d.model.inner),
+        )
         grad .*= _objective_sign(MOI.get(d.model, MOI.ObjectiveSense()))
     elseif sink == _INNER
         MOI.eval_objective_gradient(d.inner, grad, x)
@@ -104,13 +140,17 @@ end
 
 function MOI.eval_constraint(d::EvaluatorWithQuad, g, x)
     m = length(d.model.qp)
-    MOI.eval_constraint(d.model.qp, view(g, 1:m), x)
+    MOI.eval_constraint(
+        d.model.qp,
+        view(g, 1:m),
+        _VariableValues(x, d.model.inner),
+    )
     MOI.eval_constraint(d.inner, view(g, (m+1):length(g)), x)
     return
 end
 
 function MOI.jacobian_structure(d::EvaluatorWithQuad)
-    J = MOI.jacobian_structure(d.model.qp)
+    J = MOI.jacobian_structure(d.model.qp, _variable_columns(d))
     offset = length(d.model.qp)
     for (row, col) in MOI.jacobian_structure(d.inner)
         push!(J, (row + offset, col))
@@ -119,13 +159,17 @@ function MOI.jacobian_structure(d::EvaluatorWithQuad)
 end
 
 function MOI.eval_constraint_jacobian(d::EvaluatorWithQuad, J, x)
-    MOI.eval_constraint_jacobian(d.model.qp, J, x)
+    MOI.eval_constraint_jacobian(
+        d.model.qp,
+        J,
+        _VariableValues(x, d.model.inner),
+    )
     MOI.eval_constraint_jacobian(d.inner, view(J, (d.qp_nnzj+1):length(J)), x)
     return
 end
 
 function MOI.hessian_lagrangian_structure(d::EvaluatorWithQuad)
-    H = MOI.hessian_lagrangian_structure(d.model.qp)
+    H = MOI.hessian_lagrangian_structure(d.model.qp, _variable_columns(d))
     append!(H, MOI.hessian_lagrangian_structure(d.inner))
     return H
 end
@@ -160,7 +204,12 @@ function MOI.eval_constraint_jacobian_product(d::EvaluatorWithQuad, y, x, w)
         x,
         w,
     )
-    _add_constraint_jacobian_product(d.model.qp, y, x, w)
+    _add_constraint_jacobian_product(
+        d.model.qp,
+        y,
+        _VariableValues(x, d.model.inner),
+        w,
+    )
     return
 end
 
@@ -180,7 +229,12 @@ function MOI.eval_constraint_jacobian_transpose_product(
         x,
         view(w, (m+1):length(w)),
     )
-    _add_constraint_jacobian_transpose_product(d.model.qp, y, x, view(w, 1:m))
+    _add_constraint_jacobian_transpose_product(
+        d.model.qp,
+        y,
+        _VariableValues(x, d.model.inner),
+        view(w, 1:m),
+    )
     return
 end
 

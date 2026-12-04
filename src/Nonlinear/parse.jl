@@ -448,11 +448,19 @@ function _parse_logic_expression(
 end
 
 function parse_expression(
-    ::Model,
+    model::Model,
     expr::Expression,
     x::MOI.VariableIndex,
     parent_index::Int,
 )
+    if MOI.is_valid(model, x)
+        return parse_expression(
+            model,
+            expr,
+            ParameterIndex(x.value - _PARAMETER_OFFSET),
+            parent_index,
+        )
+    end
     push!(expr.nodes, Node(NODE_MOI_VARIABLE, x.value, parent_index))
     return
 end

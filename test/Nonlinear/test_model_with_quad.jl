@@ -22,6 +22,96 @@ function runtests()
     return
 end
 
+struct CustomNonlinearModel <: MOI.ModelLike
+    values::Dict{Int64,Float64}
+end
+
+const ParameterConstraint =
+    MOI.ConstraintIndex{MOI.VariableIndex,MOI.Parameter{Float64}}
+
+function MOI.add_constrained_variable(
+    model::CustomNonlinearModel,
+    set::MOI.Parameter{Float64},
+)
+    i = -length(model.values) - 1
+    model.values[i] = set.value
+    return MOI.VariableIndex(i), ParameterConstraint(i)
+end
+
+function MOI.is_valid(model::CustomNonlinearModel, ci::ParameterConstraint)
+    return haskey(model.values, ci.value)
+end
+
+function MOI.get(
+    model::CustomNonlinearModel,
+    ::MOI.ConstraintSet,
+    ci::ParameterConstraint,
+)
+    return MOI.Parameter(model.values[ci.value])
+end
+
+function MOI.set(
+    model::CustomNonlinearModel,
+    ::MOI.ConstraintSet,
+    ci::ParameterConstraint,
+    set::MOI.Parameter{Float64},
+)
+    model.values[ci.value] = set.value
+    return
+end
+
+function MOI.empty!(model::CustomNonlinearModel)
+    empty!(model.values)
+    return
+end
+
+Nonlinear.set_objective(::CustomNonlinearModel, ::Nothing) = nothing
+
+MOI.get(::CustomNonlinearModel, ::MOI.ObjectiveSense) = MOI.MIN_SENSE
+
+function test_custom_backend_parameters()
+    inner = CustomNonlinearModel(Dict{Int64,Float64}())
+    oracles = Nonlinear.ModelWithOracles(inner)
+    model = Nonlinear.ModelWithQuad(oracles)
+    for value in (2.0, 5.0)
+        x = MOI.add_variable(model)
+        p, cp = MOI.add_constrained_variable(model, MOI.Parameter(value))
+        evaluator = Nonlinear.EvaluatorWithQuad(
+            model,
+            Nonlinear.Evaluator(
+                Nonlinear.Model(),
+                Nonlinear.SparseReverseMode(),
+                [x],
+            ),
+        )
+        point = Nonlinear._VariableValues(view([0.0, 3.0], 2:2), oracles)
+        @test size(point) == (1,)
+        @test collect(point) == [3.0]
+        @test point[x] == 3.0
+        @test point[p] == value
+        @test_throws BoundsError point[p.value]
+        @test p == MOI.VariableIndex(-1)
+        @test MOI.is_valid(model, p)
+        @test MOI.is_valid(model, cp)
+        f = 1.0 * p * x + 1.0 * p * p
+        MOI.add_constraint(model, f, MOI.EqualTo(0.0))
+        Nonlinear.set_objective(model, f)
+        MOI.initialize(evaluator, [:Grad, :Jac, :Hess])
+        @test MOI.eval_objective(evaluator, [3.0]) == 3.0 * value + value^2
+        @test MOI.jacobian_structure(evaluator) == [(1, 1)]
+        @test isempty(MOI.hessian_lagrangian_structure(evaluator))
+        MOI.set(model, MOI.ConstraintSet(), cp, MOI.Parameter(7.0))
+        @test MOI.eval_objective(evaluator, [3.0]) == 70.0
+        grad = zeros(1)
+        MOI.eval_objective_gradient(evaluator, grad, [3.0])
+        @test grad == [7.0]
+        MOI.empty!(model)
+        @test !MOI.is_valid(model, p)
+        @test !MOI.is_valid(model, cp)
+    end
+    return
+end
+
 # A model with, in row order:
 #   row 1 (quad layer, linear):    2x + 3y <= 4
 #   row 2 (quad layer, quadratic): x^2 + xy + y in [0, 1]
@@ -226,15 +316,34 @@ function test_quad_parameters()
     model = Nonlinear.ModelWithQuad(Nonlinear.Model())
     x = MOI.add_variable(model)
     p, cp = MOI.add_constrained_variable(model, MOI.Parameter(5.0))
-    @test p.value == Nonlinear._PARAMETER_OFFSET + 1
     @test MOI.is_valid(model, p) && MOI.is_valid(model, cp)
     @test MOI.get(model, MOI.ConstraintFunction(), cp) == p
     @test MOI.get(model, MOI.ConstraintSet(), cp) == MOI.Parameter(5.0)
     F, S = MOI.VariableIndex, MOI.Parameter{Float64}
     @test MOI.get(model, MOI.NumberOfConstraints{F,S}()) == 1
     @test MOI.get(model, MOI.ListOfConstraintIndices{F,S}()) == [cp]
-    # The value is stored in the inner model, aliased by the QP block.
-    @test model.qp.parameters === model.inner.parameters
+    @test MOI.get(model.inner, MOI.NumberOfVariables()) == 1
+    @test MOI.get(model.inner, MOI.ListOfVariableIndices()) == [p]
+    @test MOI.is_valid(model.inner, p)
+    @test !MOI.is_valid(model.inner, x)
+    invalid = typeof(cp)(x.value)
+    @test !MOI.is_valid(model, invalid)
+    @test_throws MOI.InvalidIndex(invalid) MOI.get(
+        model,
+        MOI.ConstraintSet(),
+        invalid,
+    )
+    @test_throws MOI.InvalidIndex(invalid) MOI.get(
+        model,
+        MOI.ConstraintFunction(),
+        invalid,
+    )
+    @test_throws MOI.InvalidIndex(invalid) MOI.set(
+        model,
+        MOI.ConstraintSet(),
+        invalid,
+        MOI.Parameter(1.0),
+    )
     # `ListOfVariableIndices` is in the order of creation, parameters
     # included.
     @test MOI.get(model, MOI.NumberOfVariables()) == 2
@@ -290,17 +399,16 @@ function test_quad_parameters()
     Hv = fill(NaN, 1)
     MOI.eval_hessian_lagrangian_product(d, Hv, [1.0], [1.5], 1.0, [1.0, 1.0])
     @test Hv == [0.0]
-    # A nonlinear constraint with the parameter in an embedded affine
-    # subfunction: the layer substitutes the parameter before the inner model
-    # parses the function.
+    # The inner model parses parameters inside embedded affine and quadratic
+    # functions without modifying the input.
     aff = MOI.ScalarAffineFunction(
         [MOI.ScalarAffineTerm(3.0, p), MOI.ScalarAffineTerm(1.0, x)],
         0.0,
     )
     snf = MOI.ScalarNonlinearFunction(:sqrt, Any[aff])
     Nonlinear.add_constraint(model, snf, MOI.LessThan(10.0))
-    # A nonlinear constraint with a parameter-free affine subfunction, which
-    # the substitution leaves as is.
+    @test only(snf.args) === aff
+    # An affine subfunction containing only decision variables.
     Nonlinear.add_constraint(
         model,
         MOI.ScalarNonlinearFunction(
@@ -309,8 +417,7 @@ function test_quad_parameters()
         ),
         MOI.LessThan(10.0),
     )
-    # Nonlinear constraints with quadratic subfunctions: with a parameter
-    # (converted to `ScalarNonlinearFunction`) and without (left as is).
+    # Quadratic subfunctions with and without parameters.
     q_p = MOI.ScalarQuadraticFunction(
         [MOI.ScalarQuadraticTerm(2.0, p, x)],
         MOI.ScalarAffineTerm{Float64}[],
@@ -353,6 +460,16 @@ function test_quad_parameters()
         1.0 + 7.0,
     ]
     @test MOI.eval_objective(d, [1.5]) == 7.0 * 1.5
+    return
+end
+
+function test_standalone_qp_block()
+    qp = Nonlinear.QPBlockData{Float32}()
+    x = MOI.VariableIndex(1)
+    f = 2.0f0 * x * x
+    MOI.set(qp, MOI.ObjectiveFunction{typeof(f)}(), f)
+    @test MOI.eval_objective(qp, Float32[3]) == 18.0f0
+    @test MOI.hessian_lagrangian_structure(qp) == [(1, 1)]
     return
 end
 
@@ -660,7 +777,7 @@ function test_is_empty_and_default_objective()
     return
 end
 
-function test_moi_add_constraint_replaces_parameters()
+function test_moi_add_constraint_parses_parameters()
     model = Nonlinear.ModelWithQuad(Nonlinear.Model())
     x = MOI.add_variable(model)
     p, _ = MOI.add_constrained_variable(model, MOI.Parameter(2.0))

@@ -37,8 +37,6 @@ end
 
 ModelWithOracles(inner) = ModelWithOracles{Float64}(inner)
 
-_parameter_values(model::ModelWithOracles) = _parameter_values(model.inner)
-
 # Backward-compatible forwarding for users of the pre-MOI Nonlinear API.
 function add_parameter(model::ModelWithOracles, value::Real)
     return add_parameter(model.inner, value)

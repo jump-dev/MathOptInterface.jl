@@ -73,14 +73,9 @@ This is a helper for solvers that pass affine and quadratic constraints to
 the solver through the same callbacks as an [`MOI.AbstractNLPEvaluator`](@ref)
 (for example, Ipopt and MadNLP).
 
-## Parameters
-
-A variable is treated as a parameter if and only if its index is offset by
-`_PARAMETER_OFFSET`; see `_is_parameter`. The value of the
-parameter `x` is `parameters[x.value - _PARAMETER_OFFSET]`, following the
-indexing of [`ParameterIndex`](@ref), so that `parameters` can alias the
-parameter storage of a [`Model`](@ref). The values may be updated freely
-between function evaluations.
+The entries of `x` correspond to decision variable columns. When requesting
+Jacobian or Hessian structure, an optional second argument gives the range of
+decision columns. Only these columns appear in the derivatives.
 """
 mutable struct QPBlockData{T}
     objective::Union{MOI.ScalarAffineFunction{T},MOI.ScalarQuadraticFunction{T}}
@@ -93,7 +88,6 @@ mutable struct QPBlockData{T}
     mult_g::Vector{Union{Nothing,T}}
     function_type::Vector{_FunctionType}
     bound_type::Vector{_BoundType}
-    parameters::Vector{T}
 
     function QPBlockData{T}() where {T}
         return new(
@@ -105,54 +99,21 @@ mutable struct QPBlockData{T}
             Union{Nothing,T}[],
             _FunctionType[],
             _BoundType[],
-            T[],
         )
     end
-end
-
-"""
-    _PARAMETER_OFFSET
-
-The offset of the `MOI.VariableIndex` value of a parameter: the variable
-`x` is a parameter if and only if `x.value >= _PARAMETER_OFFSET`, and
-`x.value - _PARAMETER_OFFSET` is the value of the corresponding
-[`ParameterIndex`](@ref).
-"""
-const _PARAMETER_OFFSET = 0x00f0000000000000
-
-"""
-    _is_parameter(x::MOI.VariableIndex)
-
-Return whether `x` is a parameter, following the [`_PARAMETER_OFFSET`](@ref)
-convention.
-"""
-_is_parameter(x::MOI.VariableIndex) = x.value >= _PARAMETER_OFFSET
-
-_is_parameter(term::MOI.ScalarAffineTerm) = _is_parameter(term.variable)
-
-function _is_parameter(term::MOI.ScalarQuadraticTerm)
-    return _is_parameter(term.variable_1) || _is_parameter(term.variable_2)
-end
-
-function _value(v::MOI.VariableIndex, x, p::Vector)
-    if _is_parameter(v)
-        return p[v.value-_PARAMETER_OFFSET]
-    end
-    return x[v.value]
 end
 
 function _eval_function(
     f::MOI.ScalarQuadraticFunction{T},
     x::AbstractVector{T},
-    p::Vector{T},
 )::T where {T}
     y = f.constant
     for term in f.affine_terms
-        y += term.coefficient * _value(term.variable, x, p)
+        y += term.coefficient * x[term.variable]
     end
     for term in f.quadratic_terms
-        v1 = _value(term.variable_1, x, p)
-        v2 = _value(term.variable_2, x, p)
+        v1 = x[term.variable_1]
+        v2 = x[term.variable_2]
         if term.variable_1 == term.variable_2
             y += term.coefficient * v1 * v2 / 2
         else
@@ -165,11 +126,10 @@ end
 function _eval_function(
     f::MOI.ScalarAffineFunction{T},
     x::AbstractVector{T},
-    p::Vector{T},
 )::T where {T}
     y = f.constant
     for term in f.terms
-        y += term.coefficient * _value(term.variable, x, p)
+        y += term.coefficient * x[term.variable]
     end
     return y
 end
@@ -178,20 +138,20 @@ function _eval_dense_gradient(
     ∇f::AbstractVector{T},
     f::MOI.ScalarQuadraticFunction{T},
     x::AbstractVector{T},
-    p::Vector{T},
 )::Nothing where {T}
     for term in f.affine_terms
-        if !_is_parameter(term.variable)
+        if checkbounds(Bool, x, term.variable.value)
             ∇f[term.variable.value] += term.coefficient
         end
     end
     for term in f.quadratic_terms
-        if !_is_parameter(term.variable_1)
-            v = _value(term.variable_2, x, p)
+        if checkbounds(Bool, x, term.variable_1.value)
+            v = x[term.variable_2]
             ∇f[term.variable_1.value] += term.coefficient * v
         end
-        if term.variable_1 != term.variable_2 && !_is_parameter(term.variable_2)
-            v = _value(term.variable_1, x, p)
+        if term.variable_1 != term.variable_2 &&
+           checkbounds(Bool, x, term.variable_2.value)
+            v = x[term.variable_1]
             ∇f[term.variable_2.value] += term.coefficient * v
         end
     end
@@ -202,10 +162,9 @@ function _eval_dense_gradient(
     ∇f::AbstractVector{T},
     f::MOI.ScalarAffineFunction{T},
     x::AbstractVector{T},
-    p::Vector{T},
 )::Nothing where {T}
     for term in f.terms
-        if !_is_parameter(term.variable)
+        if checkbounds(Bool, x, term.variable.value)
             ∇f[term.variable.value] += term.coefficient
         end
     end
@@ -213,21 +172,22 @@ function _eval_dense_gradient(
 end
 
 function _append_sparse_gradient_structure!(
-    f::MOI.ScalarQuadraticFunction,
+    f::MOI.ScalarQuadraticFunction{T},
     J,
     row,
-    p::Vector,
-)
+    columns,
+) where {T}
     for term in f.affine_terms
-        if !_is_parameter(term.variable)
+        if term.variable.value in columns
             push!(J, (row, term.variable.value))
         end
     end
     for term in f.quadratic_terms
-        if !_is_parameter(term.variable_1)
+        if term.variable_1.value in columns
             push!(J, (row, term.variable_1.value))
         end
-        if term.variable_1 != term.variable_2 && !_is_parameter(term.variable_2)
+        if term.variable_1 != term.variable_2 &&
+           term.variable_2.value in columns
             push!(J, (row, term.variable_2.value))
         end
     end
@@ -235,13 +195,13 @@ function _append_sparse_gradient_structure!(
 end
 
 function _append_sparse_gradient_structure!(
-    f::MOI.ScalarAffineFunction,
+    f::MOI.ScalarAffineFunction{T},
     J,
     row,
-    p::Vector,
-)
+    columns,
+) where {T}
     for term in f.terms
-        if !_is_parameter(term.variable)
+        if term.variable.value in columns
             push!(J, (row, term.variable.value))
         end
     end
@@ -252,23 +212,23 @@ function _eval_sparse_gradient(
     ∇f::AbstractVector{T},
     f::MOI.ScalarQuadraticFunction{T},
     x::AbstractVector{T},
-    p::Vector{T},
 )::Int where {T}
     i = 0
     for term in f.affine_terms
-        if !_is_parameter(term.variable)
+        if checkbounds(Bool, x, term.variable.value)
             i += 1
             ∇f[i] = term.coefficient
         end
     end
     for term in f.quadratic_terms
-        if !_is_parameter(term.variable_1)
-            v = _value(term.variable_2, x, p)
+        if checkbounds(Bool, x, term.variable_1.value)
+            v = x[term.variable_2]
             i += 1
             ∇f[i] = term.coefficient * v
         end
-        if term.variable_1 != term.variable_2 && !_is_parameter(term.variable_2)
-            v = _value(term.variable_1, x, p)
+        if term.variable_1 != term.variable_2 &&
+           checkbounds(Bool, x, term.variable_2.value)
+            v = x[term.variable_1]
             i += 1
             ∇f[i] = term.coefficient * v
         end
@@ -280,11 +240,10 @@ function _eval_sparse_gradient(
     ∇f::AbstractVector{T},
     f::MOI.ScalarAffineFunction{T},
     x::AbstractVector{T},
-    p::Vector{T},
 )::Int where {T}
     i = 0
     for term in f.terms
-        if !_is_parameter(term.variable)
+        if checkbounds(Bool, x, term.variable.value)
             i += 1
             ∇f[i] = term.coefficient
         end
@@ -293,12 +252,13 @@ function _eval_sparse_gradient(
 end
 
 function _append_sparse_hessian_structure!(
-    f::MOI.ScalarQuadraticFunction,
+    f::MOI.ScalarQuadraticFunction{T},
     H,
-    p::Vector,
-)
+    columns,
+) where {T}
     for term in f.quadratic_terms
-        if _is_parameter(term.variable_1) || _is_parameter(term.variable_2)
+        if !(term.variable_1.value in columns) ||
+           !(term.variable_2.value in columns)
             continue
         end
         push!(H, (term.variable_1.value, term.variable_2.value))
@@ -309,7 +269,7 @@ end
 function _append_sparse_hessian_structure!(
     ::MOI.ScalarAffineFunction,
     H,
-    ::Vector,
+    columns,
 )
     return nothing
 end
@@ -318,11 +278,12 @@ function _eval_sparse_hessian(
     ∇²f::AbstractVector{T},
     f::MOI.ScalarQuadraticFunction{T},
     σ::T,
-    p::Vector{T},
+    columns,
 )::Int where {T}
     i = 0
     for term in f.quadratic_terms
-        if _is_parameter(term.variable_1) || _is_parameter(term.variable_2)
+        if !(term.variable_1.value in columns) ||
+           !(term.variable_2.value in columns)
             continue
         end
         i += 1
@@ -335,7 +296,7 @@ function _eval_sparse_hessian(
     ∇²f::AbstractVector{T},
     f::MOI.ScalarAffineFunction{T},
     σ::T,
-    p::Vector{T},
+    columns,
 )::Int where {T}
     return 0
 end
@@ -530,7 +491,8 @@ function MOI.eval_objective(
     block::QPBlockData{T},
     x::AbstractVector{T},
 ) where {T}
-    return _eval_function(block.objective, x, block.parameters)
+    values = _variable_values(x)
+    return _eval_function(block.objective, values)
 end
 
 function MOI.eval_objective_gradient(
@@ -538,8 +500,9 @@ function MOI.eval_objective_gradient(
     ∇f::AbstractVector{T},
     x::AbstractVector{T},
 ) where {T}
+    values = _variable_values(x)
     ∇f .= zero(T)
-    _eval_dense_gradient(∇f, block.objective, x, block.parameters)
+    _eval_dense_gradient(∇f, block.objective, values)
     return
 end
 
@@ -548,16 +511,20 @@ function MOI.eval_constraint(
     g::AbstractVector{T},
     x::AbstractVector{T},
 ) where {T}
+    values = _variable_values(x)
     for (i, constraint) in enumerate(block.constraints)
-        g[i] = _eval_function(constraint, x, block.parameters)
+        g[i] = _eval_function(constraint, values)
     end
     return
 end
 
-function MOI.jacobian_structure(block::QPBlockData)
+function MOI.jacobian_structure(
+    block::QPBlockData,
+    columns = Base.OneTo(typemax(Int)),
+)
     J = Tuple{Int,Int}[]
     for (row, constraint) in enumerate(block.constraints)
-        _append_sparse_gradient_structure!(constraint, J, row, block.parameters)
+        _append_sparse_gradient_structure!(constraint, J, row, columns)
     end
     return J
 end
@@ -567,19 +534,23 @@ function MOI.eval_constraint_jacobian(
     J::AbstractVector{T},
     x::AbstractVector{T},
 ) where {T}
+    values = _variable_values(x)
     i = 0
     for constraint in block.constraints
         ∇f = view(J, (i+1):length(J))
-        i += _eval_sparse_gradient(∇f, constraint, x, block.parameters)
+        i += _eval_sparse_gradient(∇f, constraint, values)
     end
     return
 end
 
-function MOI.hessian_lagrangian_structure(block::QPBlockData)
+function MOI.hessian_lagrangian_structure(
+    block::QPBlockData,
+    columns = Base.OneTo(typemax(Int)),
+)
     H = Tuple{Int,Int}[]
-    _append_sparse_hessian_structure!(block.objective, H, block.parameters)
+    _append_sparse_hessian_structure!(block.objective, H, columns)
     for constraint in block.constraints
-        _append_sparse_hessian_structure!(constraint, H, block.parameters)
+        _append_sparse_hessian_structure!(constraint, H, columns)
     end
     return H
 end
@@ -591,10 +562,10 @@ function MOI.eval_hessian_lagrangian(
     σ::T,
     μ::AbstractVector{T},
 ) where {T}
-    i = _eval_sparse_hessian(H, block.objective, σ, block.parameters)
+    i = _eval_sparse_hessian(H, block.objective, σ, axes(x, 1))
     for (row, constraint) in enumerate(block.constraints)
         ∇²f = view(H, (i+1):length(H))
-        i += _eval_sparse_hessian(∇²f, constraint, μ[row], block.parameters)
+        i += _eval_sparse_hessian(∇²f, constraint, μ[row], axes(x, 1))
     end
     return
 end
@@ -612,11 +583,10 @@ function _add_Jv_product(
     y::AbstractVector{T},
     x::AbstractVector{T},
     w::AbstractVector{T},
-    p::Vector{T},
     i::Int,
 )::Nothing where {T}
     for term in f.terms
-        if !_is_parameter(term.variable)
+        if checkbounds(Bool, x, term.variable.value)
             y[i] += term.coefficient * w[term.variable.value]
         end
     end
@@ -628,21 +598,21 @@ function _add_Jv_product(
     y::AbstractVector{T},
     x::AbstractVector{T},
     w::AbstractVector{T},
-    p::Vector{T},
     i::Int,
 )::Nothing where {T}
     for term in f.affine_terms
-        if !_is_parameter(term.variable)
+        if checkbounds(Bool, x, term.variable.value)
             y[i] += term.coefficient * w[term.variable.value]
         end
     end
     for term in f.quadratic_terms
-        if !_is_parameter(term.variable_1)
-            v = _value(term.variable_2, x, p)
+        if checkbounds(Bool, x, term.variable_1.value)
+            v = x[term.variable_2]
             y[i] += term.coefficient * v * w[term.variable_1.value]
         end
-        if term.variable_1 != term.variable_2 && !_is_parameter(term.variable_2)
-            v = _value(term.variable_1, x, p)
+        if term.variable_1 != term.variable_2 &&
+           checkbounds(Bool, x, term.variable_2.value)
+            v = x[term.variable_1]
             y[i] += term.coefficient * v * w[term.variable_2.value]
         end
     end
@@ -654,11 +624,10 @@ function _add_Jtv_product(
     y::AbstractVector{T},
     x::AbstractVector{T},
     w::AbstractVector{T},
-    p::Vector{T},
     i::Int,
 )::Nothing where {T}
     for term in f.terms
-        if !_is_parameter(term.variable)
+        if checkbounds(Bool, x, term.variable.value)
             y[term.variable.value] += term.coefficient * w[i]
         end
     end
@@ -670,21 +639,21 @@ function _add_Jtv_product(
     y::AbstractVector{T},
     x::AbstractVector{T},
     w::AbstractVector{T},
-    p::Vector{T},
     i::Int,
 )::Nothing where {T}
     for term in f.affine_terms
-        if !_is_parameter(term.variable)
+        if checkbounds(Bool, x, term.variable.value)
             y[term.variable.value] += term.coefficient * w[i]
         end
     end
     for term in f.quadratic_terms
-        if !_is_parameter(term.variable_1)
-            v = _value(term.variable_2, x, p)
+        if checkbounds(Bool, x, term.variable_1.value)
+            v = x[term.variable_2]
             y[term.variable_1.value] += term.coefficient * v * w[i]
         end
-        if term.variable_1 != term.variable_2 && !_is_parameter(term.variable_2)
-            v = _value(term.variable_1, x, p)
+        if term.variable_1 != term.variable_2 &&
+           checkbounds(Bool, x, term.variable_2.value)
+            v = x[term.variable_1]
             y[term.variable_2.value] += term.coefficient * v * w[i]
         end
     end
@@ -697,10 +666,10 @@ function _add_Hv_product(
     x::AbstractVector{T},
     v::AbstractVector{T},
     λ::T,
-    p::Vector{T},
 )::Nothing where {T}
     for term in f.quadratic_terms
-        if _is_parameter(term.variable_1) || _is_parameter(term.variable_2)
+        if !checkbounds(Bool, x, term.variable_1.value) ||
+           !checkbounds(Bool, x, term.variable_2.value)
             continue
         end
         i, j = term.variable_1.value, term.variable_2.value
@@ -718,7 +687,6 @@ function _add_Hv_product(
     x::AbstractVector{T},
     v::AbstractVector{T},
     λ::T,
-    p::Vector{T},
 ) where {T}
     return nothing
 end
@@ -747,8 +715,9 @@ function _add_constraint_jacobian_product(
     x::AbstractVector{T},
     w::AbstractVector{T},
 ) where {T}
+    values = _variable_values(x)
     for (i, constraint) in enumerate(block.constraints)
-        _add_Jv_product(constraint, y, x, w, block.parameters, i)
+        _add_Jv_product(constraint, y, values, w, i)
     end
     return
 end
@@ -775,8 +744,9 @@ function _add_constraint_jacobian_transpose_product(
     x::AbstractVector{T},
     w::AbstractVector{T},
 ) where {T}
+    values = _variable_values(x)
     for (i, constraint) in enumerate(block.constraints)
-        _add_Jtv_product(constraint, y, x, w, block.parameters, i)
+        _add_Jtv_product(constraint, y, values, w, i)
     end
     return
 end
@@ -807,9 +777,9 @@ function _add_hessian_lagrangian_product(
     σ::T,
     μ::AbstractVector{T},
 ) where {T}
-    _add_Hv_product(block.objective, H, x, v, σ, block.parameters)
+    _add_Hv_product(block.objective, H, x, v, σ)
     for (i, constraint) in enumerate(block.constraints)
-        _add_Hv_product(constraint, H, x, v, μ[i], block.parameters)
+        _add_Hv_product(constraint, H, x, v, μ[i])
     end
     return
 end
