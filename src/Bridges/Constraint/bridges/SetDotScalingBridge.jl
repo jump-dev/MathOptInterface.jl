@@ -230,11 +230,11 @@ function MOI.supports_constraint(
 end
 
 function MOI.supports_constraint(
-    ::Type{<:SetDotInverseScalingBridge},
-    ::Type{<:MOI.AbstractVectorFunction},
+    ::Type{<:SetDotInverseScalingBridge{T}},
+    F::Type{<:MOI.AbstractVectorFunction},
     ::Type{MOI.Scaled{S}},
-) where {S<:MOI.AbstractVectorSet}
-    return true
+) where {T,S<:MOI.AbstractVectorSet}
+    return MOI.Utilities.is_coefficient_type(F, T)
 end
 
 # TODO remove in MOI v2
