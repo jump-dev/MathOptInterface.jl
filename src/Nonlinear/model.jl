@@ -29,7 +29,6 @@ function MOI.is_empty(model::Model)
            model.last_constraint_index === Int64(0)
 end
 
-_parameter_values(model::Model) = model.parameters
 function Base.copy(::Model)
     return error("Copying nonlinear problems not yet implemented")
 end
@@ -284,6 +283,9 @@ end
 
 function MOI.get(model::Model, ::MOI.ListOfConstraintTypesPresent)
     types = Tuple{Type,Type}[]
+    if !isempty(model.parameters)
+        push!(types, (MOI.VariableIndex, MOI.Parameter{Float64}))
+    end
     for constraint in values(model.constraints)
         pair = (MOI.ScalarNonlinearFunction, typeof(constraint.set))
         pair in types || push!(types, pair)
@@ -409,6 +411,90 @@ function MOI.set(
     else
         model.constraint_dual_start[index] = Float64(value)
     end
+    return
+end
+
+# Parameters share the MOI variable index space with the decision variables
+# owned by ModelWithQuad. Only this model needs to know their encoding.
+const _PARAMETER_OFFSET = Int64(0x00f0000000000000)
+const _ParameterConstraint{T} =
+    MOI.ConstraintIndex{MOI.VariableIndex,MOI.Parameter{T}}
+
+function MOI.supports_add_constrained_variable(
+    ::Model,
+    ::Type{MOI.Parameter{Float64}},
+)
+    return true
+end
+
+function MOI.add_constrained_variable(model::Model, set::MOI.Parameter{Float64})
+    p = add_parameter(model, set.value)
+    i = _PARAMETER_OFFSET + p.value
+    return MOI.VariableIndex(i), _ParameterConstraint{Float64}(i)
+end
+
+function MOI.is_valid(model::Model, ci::_ParameterConstraint{Float64})
+    return checkbounds(Bool, model.parameters, ci.value - _PARAMETER_OFFSET)
+end
+
+function MOI.is_valid(model::Model, x::MOI.VariableIndex)
+    return MOI.is_valid(model, _ParameterConstraint{Float64}(x.value))
+end
+
+function MOI.get(model::Model, ::MOI.NumberOfVariables)
+    return length(model.parameters)
+end
+
+function MOI.get(model::Model, ::MOI.ListOfVariableIndices)
+    return [
+        MOI.VariableIndex(_PARAMETER_OFFSET + i) for
+        i in eachindex(model.parameters)
+    ]
+end
+
+function MOI.get(
+    model::Model,
+    ::MOI.NumberOfConstraints{MOI.VariableIndex,MOI.Parameter{Float64}},
+)
+    return length(model.parameters)
+end
+
+function MOI.get(
+    model::Model,
+    ::MOI.ListOfConstraintIndices{MOI.VariableIndex,MOI.Parameter{Float64}},
+)
+    return [
+        _ParameterConstraint{Float64}(_PARAMETER_OFFSET + i) for
+        i in eachindex(model.parameters)
+    ]
+end
+
+function MOI.get(
+    model::Model,
+    ::MOI.ConstraintFunction,
+    ci::_ParameterConstraint{Float64},
+)
+    MOI.throw_if_not_valid(model, ci)
+    return MOI.VariableIndex(ci.value)
+end
+
+function MOI.get(
+    model::Model,
+    ::MOI.ConstraintSet,
+    ci::_ParameterConstraint{Float64},
+)
+    MOI.throw_if_not_valid(model, ci)
+    return @inbounds MOI.Parameter(model.parameters[ci.value-_PARAMETER_OFFSET])
+end
+
+function MOI.set(
+    model::Model,
+    ::MOI.ConstraintSet,
+    ci::_ParameterConstraint{Float64},
+    set::MOI.Parameter{Float64},
+)
+    MOI.throw_if_not_valid(model, ci)
+    model.parameters[ci.value-_PARAMETER_OFFSET] = set.value
     return
 end
 

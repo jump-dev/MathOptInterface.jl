@@ -33,11 +33,9 @@ everything else to the `inner` model, typically a [`Model`](@ref).
 
 Add variables with `MOI.add_variable`: the layer guarantees that the variable
 indices are `1:n`, like `MOI.Utilities.MatrixOfConstraints`. Add parameters
-with `MOI.add_constrained_variable(model, ::MOI.Parameter)`: parameters get
-indices offset by `_PARAMETER_OFFSET`, and their values are stored in
-the inner model through [`add_parameter`](@ref). The QP block aliases the
-innermost nonlinear model's parameter storage, so a parameter update is
-visible to both blocks.
+with `MOI.add_constrained_variable(model, ::MOI.Parameter)`. The inner model
+owns these parameters and must give them indices distinct from the decision
+variable columns `1:n`. Both blocks read their current values through MOI.
 
 Add constraints with [`add_constraint`](@ref) or `MOI.add_constraint`, and
 set the objective with [`set_objective`](@ref): affine and quadratic
@@ -64,18 +62,13 @@ mutable struct ModelWithQuad{T,M} <: MOI.ModelLike
         inner::M;
         objective_sink::_ObjectiveSink = _NONE,
     ) where {T,M}
-        model = new{T,M}(
+        return new{T,M}(
             MOI.Utilities.VariablesContainer{T}(),
             MOI.VariableIndex[],
             qp,
             inner,
             objective_sink,
         )
-        # The QP block reads the parameter values from the storage of the
-        # inner model, which must expose them as `parameters::Vector{T}`,
-        # like [`Model`](@ref) does.
-        model.qp.parameters = _parameter_values(inner)
-        return model
     end
 end
 
@@ -121,7 +114,6 @@ function MOI.empty!(model::ModelWithQuad{T}) where {T}
     empty!(model.list_of_variable_indices)
     MOI.empty!(model.inner)
     model.qp = QPBlockData{T}()
-    model.qp.parameters = _parameter_values(model.inner)
     model.objective_sink = _NONE
     return
 end
@@ -209,18 +201,16 @@ function MOI.add_constrained_variable(
     model::ModelWithQuad{T},
     set::MOI.Parameter{T},
 ) where {T}
-    p = add_parameter(model.inner, set.value)
-    x = MOI.VariableIndex(_PARAMETER_OFFSET + p.value)
+    x, ci = MOI.add_constrained_variable(model.inner, set)
     push!(model.list_of_variable_indices, x)
-    ci = MOI.ConstraintIndex{MOI.VariableIndex,MOI.Parameter{T}}(x.value)
     return x, ci
 end
 
 function MOI.supports_add_constrained_variable(
-    ::ModelWithQuad{T},
-    ::Type{MOI.Parameter{T}},
+    model::ModelWithQuad{T},
+    S::Type{MOI.Parameter{T}},
 ) where {T}
-    return true
+    return MOI.supports_add_constrained_variable(model.inner, S)
 end
 
 function MOI.get(model::ModelWithQuad, ::MOI.NumberOfVariables)
@@ -231,26 +221,9 @@ function MOI.get(model::ModelWithQuad, ::MOI.ListOfVariableIndices)
     return model.list_of_variable_indices
 end
 
-function MOI.is_valid(model::ModelWithQuad, x::MOI.VariableIndex)
-    if _is_parameter(x)
-        return 1 <= x.value - _PARAMETER_OFFSET <= length(model.qp.parameters)
-    end
-    return MOI.is_valid(model.variables, x)
-end
-
-function MOI.is_valid(
-    model::ModelWithQuad{T},
-    ci::MOI.ConstraintIndex{MOI.VariableIndex,MOI.Parameter{T}},
-) where {T}
-    x = MOI.VariableIndex(ci.value)
-    return _is_parameter(x) && MOI.is_valid(model, x)
-end
-
-function MOI.get(
-    model::ModelWithQuad{T},
-    ::MOI.NumberOfConstraints{MOI.VariableIndex,MOI.Parameter{T}},
-) where {T}
-    return length(model.qp.parameters)
+function MOI.is_valid(model::ModelWithQuad{T}, x::MOI.VariableIndex) where {T}
+    return MOI.is_valid(model.variables, x) ||
+           MOI.is_valid(model.inner, _ParameterConstraint{T}(x.value))
 end
 
 function MOI.supports_constraint(
@@ -266,9 +239,6 @@ function MOI.add_constraint(
     func::MOI.AbstractFunction,
     set::MOI.AbstractSet,
 )
-    if !isempty(model.qp.parameters)
-        func = _replace_parameters(func)
-    end
     return MOI.add_constraint(model.inner, func, set)
 end
 
@@ -291,40 +261,6 @@ function MOI.set(
     value,
 )
     return MOI.set(model.inner, attr, ci, value)
-end
-
-function MOI.get(
-    model::ModelWithQuad{T},
-    ::MOI.ListOfConstraintIndices{F,S},
-) where {T,F<:MOI.VariableIndex,S<:MOI.Parameter{T}}
-    n = length(model.qp.parameters)
-    return MOI.ConstraintIndex{F,S}.(_PARAMETER_OFFSET .+ (1:n))
-end
-
-function MOI.get(
-    model::ModelWithQuad{T},
-    ::MOI.ConstraintFunction,
-    ci::MOI.ConstraintIndex{MOI.VariableIndex,MOI.Parameter{T}},
-) where {T}
-    return MOI.VariableIndex(ci.value)
-end
-
-function MOI.get(
-    model::ModelWithQuad{T},
-    ::MOI.ConstraintSet,
-    ci::MOI.ConstraintIndex{MOI.VariableIndex,MOI.Parameter{T}},
-) where {T}
-    return MOI.Parameter(model.qp.parameters[ci.value-_PARAMETER_OFFSET])
-end
-
-function MOI.set(
-    model::ModelWithQuad{T},
-    ::MOI.ConstraintSet,
-    ci::MOI.ConstraintIndex{MOI.VariableIndex,MOI.Parameter{T}},
-    set::MOI.Parameter{T},
-) where {T}
-    model.qp.parameters[ci.value-_PARAMETER_OFFSET] = set.value
-    return
 end
 
 """
@@ -357,42 +293,6 @@ end
 
 function constraint_dual_starts(model::ModelWithQuad)
     return vcat(model.qp.mult_g, constraint_dual_starts(model.inner))
-end
-
-# Replace the parameters of `f`, encoded as `MOI.VariableIndex`es offset by
-# [`_PARAMETER_OFFSET`](@ref), by the corresponding [`ParameterIndex`](@ref),
-# which the inner model understands. An affine or quadratic function that
-# contains a parameter is converted to `MOI.ScalarNonlinearFunction`, because
-# the inner model parses such functions with their variable indices verbatim.
-_replace_parameters(f) = f
-
-function _replace_parameters(f::MOI.VariableIndex)
-    if _is_parameter(f)
-        return ParameterIndex(f.value - _PARAMETER_OFFSET)
-    end
-    return f
-end
-
-function _replace_parameters(f::MOI.ScalarAffineFunction)
-    if any(_is_parameter, f.terms)
-        return _replace_parameters(convert(MOI.ScalarNonlinearFunction, f))
-    end
-    return f
-end
-
-function _replace_parameters(f::MOI.ScalarQuadraticFunction)
-    if any(_is_parameter, f.affine_terms) ||
-       any(_is_parameter, f.quadratic_terms)
-        return _replace_parameters(convert(MOI.ScalarNonlinearFunction, f))
-    end
-    return f
-end
-
-function _replace_parameters(f::MOI.ScalarNonlinearFunction)
-    for (i, arg) in enumerate(f.args)
-        f.args[i] = _replace_parameters(arg)
-    end
-    return f
 end
 
 # Methods forwarded to the inner model.
@@ -476,9 +376,6 @@ end
 function set_objective(model::ModelWithQuad{T}, obj) where {T}
     F = MOI.ScalarAffineFunction{T}
     MOI.set(model.qp, MOI.ObjectiveFunction{F}(), zero(F))
-    if !isempty(model.qp.parameters)
-        obj = _replace_parameters(obj)
-    end
     if obj === nothing || !(obj isa MOI.AbstractFunction)
         set_objective(model.inner, nothing)
         obj === nothing || set_objective(model.inner, obj)
@@ -554,9 +451,6 @@ function add_constraint(
 end
 
 function add_constraint(model::ModelWithQuad, func, set)
-    if !isempty(model.qp.parameters)
-        func = _replace_parameters(func)
-    end
     return add_constraint(model.inner, func, set)
 end
 
@@ -573,12 +467,6 @@ function MOI.get(model::ModelWithQuad, attr::MOI.ListOfConstraintTypesPresent)
     types = MOI.get(model.variables, attr)
     append!(types, MOI.get(model.qp, attr))
     append!(types, MOI.get(model.inner, attr))
-    if !isempty(model.qp.parameters)
-        push!(
-            types,
-            (MOI.VariableIndex, MOI.Parameter{eltype(model.qp.parameters)}),
-        )
-    end
     return unique!(types)
 end
 
