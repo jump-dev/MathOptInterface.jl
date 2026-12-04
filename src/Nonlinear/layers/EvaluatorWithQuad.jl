@@ -23,6 +23,10 @@ Create it with `Evaluator(model::ModelWithQuad, backend)`, which recursively
 creates the evaluator of the inner model, or construct it directly from an
 existing inner evaluator.
 
+When supplying an existing inner evaluator, configure the model's objective
+sink to match where the objective is stored. The sink controls objective
+evaluation and determines the `has_objective` flag in [`MOI.NLPBlockData`](@ref).
+
 The QP block is evaluated as stored: [`ModelWithQuad`](@ref) owns the
 variables of the model, so their indices are the columns `1:n` and no
 remapping is needed.
@@ -206,17 +210,8 @@ function MOI.eval_hessian_lagrangian_product(
     return
 end
 
-_has_objective(d::Evaluator) = d.model.objective !== nothing
-
-function _has_objective(d::EvaluatorWithQuad)
-    if d.model.objective_sink == _QUAD
-        return true
-    end
-    return _has_objective(d.inner)
-end
-
 function MOI.NLPBlockData(d::EvaluatorWithQuad)
     bounds = MOI.Utilities.constraint_bounds(d.model)
     pairs = MOI.NLPBoundsPair.(bounds.lower, bounds.upper)
-    return MOI.NLPBlockData(pairs, d, _has_objective(d))
+    return MOI.NLPBlockData(pairs, d, d.model.objective_sink != _NONE)
 end
