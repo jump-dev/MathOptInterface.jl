@@ -1033,6 +1033,180 @@ function test_lp_standard_form()
     return
 end
 
+MOI.Utilities.@product_of_sets(
+    _ConeSets,
+    MOI.Zeros,
+    MOI.Nonnegatives,
+    MOI.SecondOrderCone,
+)
+
+function _coefficient_types(::Type{T}, ::Type{I}) where {T,I}
+    P = MOI.Utilities.MutableSparseMatrixCSC{T,Int,I}
+    return [P, LinearAlgebra.Transpose{T,P}, LinearAlgebra.Adjoint{T,P}]
+end
+
+function _to_sparse(A::MOI.Utilities.MutableSparseMatrixCSC{T}) where {T}
+    return convert(SparseArrays.SparseMatrixCSC{T,Int}, A)
+end
+
+function _to_sparse(A::LinearAlgebra.Transpose)
+    return copy(LinearAlgebra.transpose(_to_sparse(parent(A))))
+end
+
+function _to_sparse(A::LinearAlgebra.Adjoint)
+    return copy(LinearAlgebra.adjoint(_to_sparse(parent(A))))
+end
+
+function _new_cone_model(::Type{T}, ::Type{AT}) where {T,AT}
+    return MOI.Utilities.GenericOptimizer{
+        T,
+        MOI.Utilities.ObjectiveContainer{T},
+        MOI.Utilities.FreeVariables,
+        MOI.Utilities.MatrixOfConstraints{T,AT,Vector{T},_ConeSets{T}},
+    }()
+end
+
+function _test_transposed_copy_to(::Type{T}, ::Type{I}) where {T,I}
+    src = MOI.Utilities.UniversalFallback(MOI.Utilities.Model{real(T)}())
+    x, y, z = MOI.add_variables(src, 3)
+    # Rows with no terms at the start, in the middle and at the end of
+    # functions, terms not sorted by output index, and set types added in a
+    # different order than the rows of `_ConeSets`.
+    funcs_sets = [
+        (
+            MOI.VectorAffineFunction(
+                [
+                    MOI.VectorAffineTerm(3, MOI.ScalarAffineTerm(T(5), y)),
+                    MOI.VectorAffineTerm(1, MOI.ScalarAffineTerm(T(3), z)),
+                    MOI.VectorAffineTerm(1, MOI.ScalarAffineTerm(T(2), x)),
+                ],
+                T[1, 4, 0],
+            ),
+            MOI.Nonnegatives(3),
+        ),
+        (
+            MOI.VectorAffineFunction(
+                [
+                    MOI.VectorAffineTerm(2, MOI.ScalarAffineTerm(T(1), x)),
+                    MOI.VectorAffineTerm(3, MOI.ScalarAffineTerm(T(1), y)),
+                    MOI.VectorAffineTerm(3, MOI.ScalarAffineTerm(T(1), z)),
+                ],
+                T[7, 0, 0],
+            ),
+            MOI.SecondOrderCone(3),
+        ),
+        (
+            MOI.VectorAffineFunction(
+                [MOI.VectorAffineTerm(1, MOI.ScalarAffineTerm(-T(1), x))],
+                T[1],
+            ),
+            MOI.Zeros(1),
+        ),
+        (
+            MOI.VectorAffineFunction(
+                [MOI.VectorAffineTerm(1, MOI.ScalarAffineTerm(T(6), z))],
+                T[0],
+            ),
+            MOI.Nonnegatives(1),
+        ),
+    ]
+    cis = [MOI.add_constraint(src, f, s) for (f, s) in funcs_sets]
+    expected = nothing
+    for AT in _coefficient_types(T, I)
+        model = _new_cone_model(T, AT)
+        @test model.constraints.coefficients isa AT
+        index_map = MOI.copy_to(model, src)
+        A = _to_sparse(model.constraints.coefficients)
+        @test size(A) == (8, 3)
+        if expected === nothing
+            expected = A
+        else
+            @test A == expected
+        end
+        for (ci, (f, _)) in zip(cis, funcs_sets)
+            g = MOI.get(model, MOI.ConstraintFunction(), index_map[ci])
+            @test g ≈ MOI.Utilities.map_indices(index_map, f)
+        end
+        MOI.empty!(model)
+        @test MOI.is_empty(model)
+        @test size(_to_sparse(model.constraints.coefficients)) == (0, 0)
+    end
+    return
+end
+
+function test_transposed_copy_to()
+    for I in [MOI.Utilities.OneBasedIndexing, MOI.Utilities.ZeroBasedIndexing]
+        _test_transposed_copy_to(Int, I)
+        _test_transposed_copy_to(Complex{Int}, I)
+    end
+    return
+end
+
+function test_transposed_modify()
+    T = Complex{Int}
+    for AT in _coefficient_types(T, MOI.Utilities.OneBasedIndexing)
+        model = MOI.Utilities.GenericOptimizer{
+            T,
+            MOI.Utilities.ObjectiveContainer{T},
+            MOI.Utilities.FreeVariables,
+            MOI.Utilities.MatrixOfConstraints{
+                T,
+                AT,
+                MOI.Utilities.Hyperrectangle{T},
+                _EqualTos{T},
+            },
+        }()
+        x = MOI.add_variable(model)
+        y = MOI.add_variable(model)
+        z = MOI.add_variable(model)
+        c = MOI.add_constraint(
+            model,
+            (2 + im) * x + T(3) * y,
+            MOI.EqualTo(T(1)),
+        )
+        d = MOI.add_constraint(model, T(1) * z, MOI.EqualTo(T(1)))
+        MOI.Utilities.final_touch(model, nothing)
+        MOI.modify(model, c, MOI.ScalarCoefficientChange(x, 5 - 2im))
+        @test MOI.get(model, MOI.ConstraintFunction(), c) ≈
+              (5 - 2im) * x + T(3) * y
+        @test _to_sparse(model.constraints.coefficients) == [5-2im 3 0; 0 0 1]
+        MOI.modify(model, c, MOI.ScalarCoefficientChange(y, T(0)))
+        @test MOI.get(model, MOI.ConstraintFunction(), c) ≈ (5 - 2im) * x
+        @test_throws(
+            MOI.ModifyConstraintNotAllowed,
+            MOI.modify(model, d, MOI.ScalarCoefficientChange(x, T(1))),
+        )
+    end
+    return
+end
+
+function test_transposed_load_terms_unsorted_index_map()
+    P = MOI.Utilities.MutableSparseMatrixCSC{
+        Int,
+        Int,
+        MOI.Utilities.OneBasedIndexing,
+    }
+    A = MOI.Utilities._new_coefficients(LinearAlgebra.Transpose{Int,P})
+    x = MOI.VariableIndex.(1:3)
+    MOI.empty!(A)
+    MOI.Utilities.add_columns(A, 2)
+    MOI.Utilities.add_column(A)
+    MOI.Utilities.set_number_of_rows(A, 2)
+    index_map = Dict(x[1] => x[3], x[2] => x[2], x[3] => x[1])
+    func = MOI.VectorAffineFunction(
+        MOI.VectorAffineTerm.([1, 1, 2], MOI.ScalarAffineTerm.([1, 2, 3], x)),
+        [0, 0],
+    )
+    MOI.Utilities.allocate_terms(A, index_map, func)
+    @test_throws ErrorException MOI.Utilities.load_terms(A, index_map, func, 1)
+    MOI.Utilities.load_terms(A, index_map, func, 0)
+    MOI.Utilities.final_touch(A)
+    @test parent(A).rowval == [2, 3, 1]
+    @test parent(A).nzval == [2, 1, 3]
+    @test _to_sparse(A) == [0 2 1; 3 0 0]
+    return
+end
+
 end
 
 TestMatrixOfConstraints.runtests()
