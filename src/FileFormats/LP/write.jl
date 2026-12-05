@@ -153,36 +153,37 @@ function _write_constraint_suffix(io::IO, set::MOI.EqualTo)
     return
 end
 
-function _write_constraint_suffix(io::IO, set::MOI.Interval)
-    print(io, " <= ")
-    _print_shortest(io, set.upper)
-    println(io)
-    return
-end
+_row_sets(set) = (set,)
 
-function _write_constraint_prefix(io::IO, set::MOI.Interval)
-    _print_shortest(io, set.lower)
-    print(io, " <= ")
-    return
+function _row_sets(set::MOI.Interval)
+    if set.lower == -Inf && set.upper == Inf
+        return ()
+    elseif set.lower == set.upper
+        return (MOI.EqualTo(set.lower),)
+    elseif set.lower == -Inf
+        return (MOI.LessThan(set.upper),)
+    elseif set.upper == Inf
+        return (MOI.GreaterThan(set.lower),)
+    end
+    return (MOI.GreaterThan(set.lower), MOI.LessThan(set.upper))
 end
-
-_write_constraint_prefix(::IO, ::Any) = nothing
 
 function _write_constraint(
     io::IO,
     model::Model,
     index::MOI.ConstraintIndex,
-    variable_names::Dict{MOI.VariableIndex,String};
-    write_name::Bool = true,
+    variable_names::Dict{MOI.VariableIndex,String},
 )
     func = MOI.get(model, MOI.ConstraintFunction(), index)
     set = MOI.get(model, MOI.ConstraintSet(), index)
-    if write_name
-        print(io, MOI.get(model, MOI.ConstraintName(), index), ": ")
+    for (i, row_set) in enumerate(_row_sets(set))
+        # Keep the original name on the first row of a split interval.
+        if i == 1
+            print(io, MOI.get(model, MOI.ConstraintName(), index), ": ")
+        end
+        _write_function(io, model, func, variable_names; print_half = false)
+        _write_constraint_suffix(io, row_set)
     end
-    _write_constraint_prefix(io, set)
-    _write_function(io, model, func, variable_names; print_half = false)
-    _write_constraint_suffix(io, set)
     return
 end
 
@@ -257,11 +258,11 @@ end
 function _write_constraints(io, model::Model{T}, S, variable_names) where {T}
     F = MOI.ScalarAffineFunction{T}
     for index in MOI.get(model, MOI.ListOfConstraintIndices{F,S}())
-        _write_constraint(io, model, index, variable_names; write_name = true)
+        _write_constraint(io, model, index, variable_names)
     end
     F = MOI.ScalarQuadraticFunction{T}
     for index in MOI.get(model, MOI.ListOfConstraintIndices{F,S}())
-        _write_constraint(io, model, index, variable_names; write_name = true)
+        _write_constraint(io, model, index, variable_names)
     end
     return
 end
@@ -366,6 +367,9 @@ end
     Base.write(io::IO, model::FileFormats.LP.Model)
 
 Write `model` to `io` in the LP file format.
+
+An affine or quadratic constraint with distinct finite interval bounds is written
+as two rows. The lower-bound row keeps the constraint name.
 """
 function Base.write(io::IO, model::Model{T}) where {T}
     options = get_options(model)
@@ -397,7 +401,6 @@ function Base.write(io::IO, model::Model{T}) where {T}
     _write_constraints(io, model, MOI.EqualTo{T}, variable_names)
     _write_indicator_constraints(io, model, MOI.EqualTo{T}, variable_names)
     _write_constraints(io, model, MOI.Interval{T}, variable_names)
-    _write_indicator_constraints(io, model, MOI.Interval{T}, variable_names)
     println(io, "Bounds")
     CI = MOI.ConstraintIndex{MOI.VariableIndex,MOI.ZeroOne}
     for x in MOI.get(model, MOI.ListOfVariableIndices())
