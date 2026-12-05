@@ -166,6 +166,144 @@ function test_instantiate_with_cache_type()
     return
 end
 
+# Loading the inner optimizer in one shot does not require incremental support.
+struct BatchLayer <: MOI.AbstractOptimizer
+    inner::MOI.ModelLike
+end
+
+MOI.requires_incremental_interface(::Type{BatchLayer}) = false
+
+MOI.is_empty(model::BatchLayer) = MOI.is_empty(model.inner)
+
+function test_layers()
+    Caching = MOI.Utilities.CachingOptimizer
+    for T in (Float32, Float64)
+        Bridge = MOI.Bridges.Optimizer{T}
+        @test MOI.requires_incremental_interface(Bridge)
+        @test !MOI.requires_incremental_interface(Caching)
+        inner = MOI.layers(BatchLayer, DummyOptimizer)
+        stack = MOI.layers(Bridge, Bridge, inner)
+        model = MOI.instantiate(stack)
+        @test model isa MOI.Bridges.LazyBridgeOptimizer
+        @test model.model isa MOI.Bridges.LazyBridgeOptimizer
+        cached = model.model.model
+        @test cached isa Caching
+        @test cached.model_cache isa
+              MOI.Utilities.UniversalFallback{MOI.Utilities.Model{T}}
+        @test cached.optimizer isa BatchLayer
+        @test cached.optimizer.inner isa DummyOptimizer
+        @test typeof(
+            MOI.instantiate(MOI.layers(Bridge, inner); with_bridge_type = T),
+        ) == typeof(model)
+        @test typeof(
+            MOI.instantiate(
+                MOI.layers(Bridge, Bridge, BatchLayer, DummyOptimizer),
+            ),
+        ) == typeof(model)
+        # An explicit cache is also sufficient for the outer bridge.
+        model = MOI.instantiate(MOI.layers(Bridge, Caching, DummyOptimizer))
+        @test model.model isa Caching{DummyOptimizer,MOI.Utilities.Model{T}}
+        model = MOI.instantiate(
+            MOI.layers(Caching, DummyOptimizer);
+            coefficient_type = T,
+        )
+        @test model isa Caching{DummyOptimizer,MOI.Utilities.Model{T}}
+    end
+    return
+end
+
+function test_layer_factory()
+    calls = Ref(0)
+    function solver()
+        calls[] += 1
+        return MOI.Utilities.MockOptimizer()
+    end
+    factory =
+        MOI.layers(identity, MOI.OptimizerWithAttributes(solver, "a" => 1))
+    @test calls[] == 0
+    a = MOI.instantiate(
+        MOI.OptimizerWithAttributes(factory, MOI.Silent() => true),
+    )
+    b = factory()
+    @test calls[] == 2
+    @test a !== b
+    @test MOI.get(a, MOI.Silent())
+    @test MOI.get(b, MOI.RawOptimizerAttribute("a")) == 1
+    @test MOI.layers(solver) === solver
+    return
+end
+
+# This layer modifies the model between solves and needs a mutable cache.
+struct ModifyingLayer <: MOI.AbstractOptimizer
+    inner::MOI.ModelLike
+end
+
+MOI.is_empty(model::ModifyingLayer) = MOI.is_empty(model.inner)
+
+function MOI.default_cache(
+    ::Type{ModifyingLayer},
+    ::MOI.ModelLike,
+    ::Type{T},
+) where {T}
+    return MOI.Utilities.UniversalFallback(MOI.Utilities.Model{T}())
+end
+
+function test_layer_default_cache()
+    model = MOI.instantiate(
+        MOI.layers(ModifyingLayer, DummyOptimizer);
+        coefficient_type = Float32,
+    )
+    @test model.inner.model_cache isa
+          MOI.Utilities.UniversalFallback{MOI.Utilities.Model{Float32}}
+    @test model.inner.optimizer isa DummyOptimizer
+    incremental =
+        MOI.instantiate(MOI.layers(ModifyingLayer, MOI.Utilities.MockOptimizer))
+    @test incremental.inner isa MOI.Utilities.CachingOptimizer
+    @test incremental.inner.optimizer isa MOI.Utilities.MockOptimizer
+    return
+end
+
+function test_adjacent_single_bridge_layers()
+    model = MOI.instantiate(
+        MOI.layers(
+            MOI.Bridges.Constraint.GreaterToLess{Float64},
+            MOI.Bridges.Constraint.Vectorize{Float64},
+            MOI.Utilities.Model{Float64},
+        ),
+    )
+    x = MOI.add_variable(model)
+    ci = MOI.add_constraint(model, 2.0 * x, MOI.GreaterThan(1.0))
+    @test MOI.is_valid(model, ci)
+    @test MOI.get(model, MOI.ConstraintSet(), ci) == MOI.GreaterThan(1.0)
+    @test MOI.get(model.model.model, MOI.ListOfConstraintTypesPresent()) ==
+          [(MOI.VectorAffineFunction{Float64}, MOI.Nonpositives)]
+    MOI.delete(model, ci)
+    @test !MOI.is_valid(model, ci)
+    @test isempty(
+        MOI.get(model.model.model, MOI.ListOfConstraintTypesPresent()),
+    )
+    return
+end
+
+function test_invalid_layer()
+    M = MOI.Utilities.Model{Float64}
+    @test_throws ErrorException(
+        "The layer constructor `1` must accept an inner model of type `$M`.",
+    ) MOI.instantiate(MOI.layers(1, M))
+    @test_throws ErrorException(
+        "The provided `optimizer_constructor` returned an object of type " *
+        "$Int. Expected a MathOptInterface.ModelLike.",
+    ) MOI.instantiate(MOI.layers(_ -> 1, M))
+    function fill_model(model)
+        MOI.add_variable(model)
+        return model
+    end
+    @test_throws ErrorException(
+        "The provided `optimizer_constructor` returned a non-empty optimizer.",
+    ) MOI.instantiate(MOI.layers(fill_model, M))
+    return
+end
+
 function test_to_param_OptimizerWithAttributes()
     @test_throws(
         ErrorException(

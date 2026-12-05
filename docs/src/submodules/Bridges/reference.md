@@ -76,6 +76,7 @@ Bridges.FirstBridge
 
 ```@docs
 Bridges.LazyBridgeOptimizer
+Bridges.Optimizer
 Bridges.full_bridge_optimizer
 Bridges.ListOfNonstandardBridges
 Bridges.add_bridge

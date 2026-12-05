@@ -70,6 +70,8 @@ OptimizerWithAttributes
 optimize!
 optimize!(::ModelLike, ::ModelLike)
 instantiate
+layers
+requires_incremental_interface
 default_cache
 ```
 

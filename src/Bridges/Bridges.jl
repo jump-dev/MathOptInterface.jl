@@ -74,6 +74,19 @@ function full_bridge_optimizer(model::MOI.ModelLike, ::Type{T}) where {T}
 end
 
 """
+    Optimizer{T}(model::MOI.ModelLike)
+
+Construct a [`full_bridge_optimizer`](@ref) for coefficient type `T`. Pass
+`Bridges.Optimizer{T}` to [`MOI.layers`](@ref) to place bridges at that point
+in the stack.
+"""
+struct Optimizer{T}
+    function Optimizer{T}(model::MOI.ModelLike) where {T}
+        return full_bridge_optimizer(model, T)
+    end
+end
+
+"""
     ListOfNonstandardBridges{T}() <: MOI.AbstractOptimizerAttribute
 
 Any optimizer can be wrapped in a [`LazyBridgeOptimizer`](@ref) using
