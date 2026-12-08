@@ -74,8 +74,27 @@ function MOI.supports(model::ModelWithOracles, attr::MOI.AbstractModelAttribute)
     return MOI.supports(model.inner, attr)
 end
 
-function MOI.get(model::ModelWithOracles, attr::MOI.AbstractModelAttribute)
+function MOI.get(
+    model::ModelWithOracles,
+    attr::Union{
+        _InnerModelAttribute,
+        MOI.ListOfVariableIndices,
+        MOI.NumberOfVariables,
+        MOI.ObjectiveFunction,
+        MOI.ObjectiveFunctionType,
+    },
+)
     return MOI.get(model.inner, attr)
+end
+
+function MOI.get(
+    model::ModelWithOracles{T},
+    attr::Union{
+        MOI.VariableBridgingCost{S},
+        MOI.ConstraintBridgingCost{MOI.VectorOfVariables,S},
+    },
+) where {T,S<:MOI.VectorNonlinearOracle{T}}
+    return MOI.get_fallback(model, attr)
 end
 
 function MOI.set(
@@ -207,7 +226,7 @@ end
 
 function MOI.get(
     model::ModelWithOracles{T},
-    ::MOI.ConstraintFunction,
+    ::Union{MOI.ConstraintFunction,MOI.CanonicalConstraintFunction},
     ci::MOI.ConstraintIndex{MOI.VectorOfVariables,MOI.VectorNonlinearOracle{T}},
 ) where {T}
     return model.constraints[ci.value][1]

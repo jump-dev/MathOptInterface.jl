@@ -25,8 +25,8 @@ const _QPSet{T} =
     may be introduced in any minor or patch release of MathOptInterface.
 
 A model layer that owns the variables of the model, stores affine and
-quadratic objectives and constraints in a [`QPBlockData`](@ref), and forwards
-everything else to the `inner` model, typically a [`Model`](@ref).
+quadratic objectives and constraints in a [`QPBlockData`](@ref), and uses
+the `inner` model, typically a [`Model`](@ref), for nonlinear functions.
 
 `ModelWithQuad(inner)` and `ModelWithQuad{T}(inner)` create an empty
 [`QPBlockData`](@ref), with `T` defaulting to `Float64`.
@@ -80,14 +80,50 @@ function MOI.copy_to(dest::ModelWithQuad, src::MOI.ModelLike)
     return MOI.Utilities.default_copy_to(dest, src)
 end
 
-# Model attributes not owned by this layer, including `ObjectiveSense`, are
-# deliberately forwarded through the MOI API.
 function MOI.supports(model::ModelWithQuad, attr::MOI.AbstractModelAttribute)
     return MOI.supports(model.inner, attr)
 end
 
-function MOI.get(model::ModelWithQuad, attr::MOI.AbstractModelAttribute)
+# Both layers forward these model attributes unless they own the data.
+# Other getters use MOI's fallbacks on the layer being queried.
+const _InnerModelAttribute = Union{
+    MOI.ConstraintBridgingCost,
+    MOI.ListOfConstraintAttributesSet,
+    MOI.ListOfConstraintIndices,
+    MOI.ListOfModelAttributesSet,
+    MOI.ListOfVariableAttributesSet,
+    MOI.Name,
+    MOI.NumberOfConstraints,
+    MOI.ObjectiveSense,
+    MOI.UserDefinedFunction,
+    MOI.VariableBridgingCost,
+}
+
+function MOI.get(model::ModelWithQuad, attr::_InnerModelAttribute)
     return MOI.get(model.inner, attr)
+end
+
+# The QP layer handles these types without using any inner bridges.
+function MOI.get(
+    model::ModelWithQuad{T},
+    attr::Union{
+        MOI.VariableBridgingCost{MOI.Reals},
+        MOI.VariableBridgingCost{<:_QPSet{T}},
+        MOI.ConstraintBridgingCost{
+            <:Union{MOI.VariableIndex,_QPFunction{T}},
+            <:_QPSet{T},
+        },
+    },
+) where {T}
+    return MOI.get_fallback(model, attr)
+end
+
+function MOI.get(
+    model::ModelWithQuad{T},
+    attr::MOI.CanonicalConstraintFunction,
+    ci::MOI.ConstraintIndex{F,S},
+) where {T,F<:Union{MOI.VariableIndex,_QPFunction{T}},S<:_QPSet{T}}
+    return MOI.get_fallback(model, attr, ci)
 end
 
 function MOI.set(model::ModelWithQuad, attr::MOI.AbstractModelAttribute, value)

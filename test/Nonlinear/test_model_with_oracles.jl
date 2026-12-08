@@ -65,6 +65,87 @@ function test_moi_model_stack()
     @test g == [2.0, 4.0]
 end
 
+struct _InnerAttribute <: MOI.AbstractModelAttribute end
+
+function test_model_attribute_getters()
+    for layer in (MOI.Nonlinear.ModelWithQuad, MOI.Nonlinear.ModelWithOracles)
+        inner = MOI.Utilities.UniversalFallback(MOI.Utilities.Model{Float64}())
+        MOI.set(inner, _InnerAttribute(), 42)
+        @test MOI.get(inner, _InnerAttribute()) == 42
+        model = layer(inner)
+        @test_throws MOI.GetAttributeNotAllowed{_InnerAttribute} MOI.get(
+            model,
+            _InnerAttribute(),
+        )
+        MOI.set(model, MOI.Name(), "model")
+        @test MOI.get(model, MOI.Name()) == "model"
+        udf = MOI.UserDefinedFunction(:f, 1)
+        MOI.set(model, udf, (sin,))
+        @test MOI.get(model, udf) === (sin,)
+        @test MOI.Name() in MOI.get(model, MOI.ListOfModelAttributesSet())
+        @test isempty(MOI.get(model, MOI.ListOfVariableAttributesSet()))
+        attr = MOI.ListOfConstraintAttributesSet{
+            MOI.VariableIndex,
+            MOI.LessThan{Float64},
+        }()
+        @test isempty(MOI.get(model, attr))
+    end
+    return
+end
+
+function test_derived_attributes()
+    NL = MOI.Nonlinear
+    for model in (
+        NL.ModelWithQuad(NL.ModelWithOracles(NL.Model())),
+        NL.ModelWithOracles(NL.ModelWithQuad(NL.Model())),
+    )
+        x = MOI.add_variable(model)
+        MOI.set(model, MOI.ObjectiveFunction{MOI.VariableIndex}(), x)
+        @test MOI.get(model, MOI.ObjectiveFunctionType()) == MOI.VariableIndex
+        @test MOI.get(model, MOI.ObjectiveFunction{MOI.VariableIndex}()) == x
+        @test MOI.get(model, MOI.NumberOfVariables()) == 1
+        attr = MOI.ListOfVariablesWithAttributeSet(MOI.VariablePrimalStart())
+        @test MOI.get(model, attr) == [x]
+        affine =
+            MOI.ScalarAffineFunction(MOI.ScalarAffineTerm.([1.0, 2.0], x), 0.0)
+        oracle = _oracle()
+        for (f, s) in (
+            (x, MOI.GreaterThan(0.0)),
+            (affine, MOI.LessThan(2.0)),
+            (1.0 * x * x, MOI.EqualTo(1.0)),
+            (MOI.VectorOfVariables([x]), oracle),
+        )
+            F, S = typeof(f), typeof(s)
+            c = MOI.add_constraint(model, f, s)
+            @test MOI.get(model, MOI.NumberOfConstraints{F,S}()) == 1
+            @test MOI.get(model, MOI.ConstraintBridgingCost{F,S}()) == 0.0
+            indices =
+                MOI.ListOfConstraintsWithAttributeSet{F,S}(MOI.ConstraintSet())
+            @test MOI.get(model, indices) == [c]
+            canonical = MOI.get(model, MOI.CanonicalConstraintFunction(), c)
+            @test MOI.Utilities.is_canonical(canonical)
+            @test canonical ≈ f
+        end
+        for S in (MOI.Reals, MOI.GreaterThan{Float64}, typeof(oracle))
+            @test MOI.get(model, MOI.VariableBridgingCost{S}()) == 0.0
+        end
+    end
+    return
+end
+
+function test_inner_bridging_cost()
+    NL = MOI.Nonlinear
+    inner =
+        MOI.Bridges.Constraint.Scalarize{Float64}(NL.ModelWithQuad(NL.Model()))
+    model = NL.ModelWithQuad(NL.ModelWithOracles(inner))
+    attr = MOI.ConstraintBridgingCost{
+        MOI.VectorAffineFunction{Float64},
+        MOI.Nonnegatives,
+    }()
+    @test MOI.get(model, attr) == MOI.get(inner, attr) > 0.0
+    return
+end
+
 function test_default_backend_model()
     model = MOI.Nonlinear.model(MOI.Nonlinear.SparseReverseMode())
     @test model isa MOI.Nonlinear.ModelWithQuad
