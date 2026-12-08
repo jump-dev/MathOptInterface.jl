@@ -405,14 +405,14 @@ function set_objective(
 end
 
 function set_objective(model::ModelWithQuad{T}, obj) where {T}
-    F = MOI.ScalarAffineFunction{T}
-    MOI.set(model.qp, MOI.ObjectiveFunction{F}(), zero(F))
     if obj === nothing || !(obj isa MOI.AbstractFunction)
         set_objective(model.inner, nothing)
         obj === nothing || set_objective(model.inner, obj)
     else
         MOI.set(model.inner, MOI.ObjectiveFunction{typeof(obj)}(), obj)
     end
+    F = MOI.ScalarAffineFunction{T}
+    MOI.set(model.qp, MOI.ObjectiveFunction{F}(), zero(F))
     model.objective_sink = obj === nothing ? _NONE : _INNER
     if obj !== nothing &&
        MOI.get(model, MOI.ObjectiveSense()) == MOI.FEASIBILITY_SENSE

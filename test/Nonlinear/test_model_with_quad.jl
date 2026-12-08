@@ -473,6 +473,22 @@ function test_standalone_qp_block()
     return
 end
 
+function test_unsupported_objective_preserves_qp_objective()
+    model = Nonlinear.ModelWithQuad(Nonlinear.Model())
+    x = MOI.add_variable(model)
+    attr = MOI.ObjectiveFunction{MOI.ScalarAffineFunction{Float64}}()
+    f = 2.0 * x
+    MOI.set(model, attr, f)
+    unsupported = MOI.ObjectiveFunction{MOI.ScalarAffineFunction{Int}}()
+    @test_throws MOI.UnsupportedAttribute(unsupported) MOI.set(
+        model,
+        unsupported,
+        2 * x,
+    )
+    @test MOI.get(model, attr) ≈ f
+    return
+end
+
 function test_invalid_qp_variable_indices()
     model = Nonlinear.ModelWithQuad(Nonlinear.Model())
     x = MOI.add_variable(model)
