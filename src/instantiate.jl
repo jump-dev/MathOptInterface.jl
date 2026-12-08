@@ -102,6 +102,11 @@ for [`supports_incremental_interface`](@ref). A layer can specialize
 [`default_cache`](@ref) if it needs additional operations. To force a cache at
 a particular position, include `Utilities.CachingOptimizer` there.
 
+A full [`Bridges.Optimizer`](@ref) enables automatic bridges below the layers
+that opt in via [`inner_bridge_type`](@ref). JuMP supplies this outer bridge by
+default. Without a full bridge, the stack contains only the requested layers
+and any necessary caches.
+
 ## Examples
 
 JuMP adds its usual outer bridge when it receives a layered factory.
@@ -111,17 +116,21 @@ import ParametricOptInterface as POI
 model = JuMP.Model(MOI.layers(POI.Optimizer, HiGHS.Optimizer))
 ```
 
-A layer that generates constraints can need bridges on its *output*. For
-example, SCS needs a bridge on the dual side to solve a problem with a
-positive-semidefinite constraint.
+Dualization opts in to reformulate its dual cones for SCS.
+
+```julia
+model = JuMP.Model(MOI.layers(Dualization.DualOptimizer, SCS.Optimizer))
+```
+
+A caller can follow a single bridge with a full bridge to reformulate the
+constraints that the single bridge produces.
 
 ```julia
 factory = MOI.layers(
-    Dualization.DualOptimizer,
+    MOI.Bridges.Constraint.GreaterToLess{Float64},
     MOI.Bridges.Optimizer{Float64},
     SCS.Optimizer,
 )
-model = JuMP.Model(factory)
 ```
 """
 layers(optimizer_constructor) = optimizer_constructor
@@ -147,6 +156,59 @@ MOI.requires_incremental_interface(::Type{<:MyBatchLayer}) = false
 requires_incremental_interface(layer) = true
 
 requires_incremental_interface(::Type{Utilities.CachingOptimizer}) = false
+
+"""
+    inner_bridge_type(layer, ::Type{T}) where {T}
+
+Given a full bridge with coefficient type `T` above the layer constructor
+`layer`, return the coefficient type `R` for a full bridge immediately below
+the layer, or `nothing` (the default) to pass the request to the next layer.
+Returning `R` is equivalent to inserting `Bridges.Optimizer{R}` in
+[`layers`](@ref). An explicit full bridge of the same type at that position
+already satisfies the request.
+
+Opt in when a public operation of the layer needs to produce a formulation
+that its inner optimizer may support through bridges, or needs to see a
+formulation before a bridge rewrites it. A dualization layer can use its own
+coefficient type for the dual cones it constructs.
+
+```julia
+MOI.inner_bridge_type(::Type{MyDualOptimizer{R}}, ::Type) where {R} = R
+```
+
+The query is used only below a full bridge. Each full bridge supplies its own
+coefficient type for subsequent queries. Single bridges and caching optimizers
+use the default.
+"""
+inner_bridge_type(layer, ::Type) = nothing
+
+_outer_layer(factory) = nothing
+_outer_layer(factory::_OptimizerLayer) = factory.layer
+function _outer_layer(factory::OptimizerWithAttributes)
+    return _outer_layer(factory.optimizer_constructor)
+end
+
+_with_inner_bridges(factory, T) = factory
+
+function _with_inner_bridges(factory::OptimizerWithAttributes, T)
+    inner = _with_inner_bridges(factory.optimizer_constructor, T)
+    return OptimizerWithAttributes(inner, factory.params)
+end
+
+function _with_inner_bridges(factory::_OptimizerLayer, T)
+    if factory.layer isa Type{<:Bridges.Optimizer}
+        # This bridge will visit its inner layers with its own coefficient type.
+        return factory
+    end
+    R = inner_bridge_type(factory.layer, T)
+    inner = factory.inner
+    if R === nothing
+        inner = _with_inner_bridges(inner, T)
+    elseif _outer_layer(inner) !== Bridges.Optimizer{R}
+        inner = layers(Bridges.Optimizer{R}, inner)
+    end
+    return layers(factory.layer, inner)
+end
 
 function _check_optimizer(optimizer)
     if !isa(optimizer, ModelLike)
@@ -222,7 +284,8 @@ interface (see [`supports_incremental_interface`](@ref)).
 
 If `with_bridge_type` is not `nothing`, the optimizer is wrapped in a
 [`Bridges.full_bridge_optimizer`](@ref), enabling all the bridges defined in
-the MOI.Bridges submodule with coefficient type `with_bridge_type`.
+the MOI.Bridges submodule with coefficient type `with_bridge_type`. In a
+[`layers`](@ref) stack, this also enables [`inner_bridge_type`](@ref).
 
 In addition, if the optimizer created by `optimizer_constructor` does not
 support the incremental interface (see [`supports_incremental_interface`](@ref)),
@@ -275,6 +338,9 @@ function instantiate(
     coefficient_type::Type = Float64,
 )
     T = _layer_coefficient_type(layer, coefficient_type)
+    if layer isa Type{<:Bridges.Optimizer}
+        inner_factory = _with_inner_bridges(inner_factory, T)
+    end
     inner = _instantiate_and_check(inner_factory, T)
     cache = default_cache(layer, inner, T)
     if cache !== nothing

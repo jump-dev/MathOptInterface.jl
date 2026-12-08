@@ -71,6 +71,7 @@ optimize!
 optimize!(::ModelLike, ::ModelLike)
 instantiate
 layers
+inner_bridge_type
 requires_incremental_interface
 default_cache
 ```

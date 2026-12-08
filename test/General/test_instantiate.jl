@@ -212,6 +212,67 @@ function test_layers()
     return
 end
 
+struct BridgedLayer{T} <: MOI.AbstractOptimizer
+    inner::MOI.ModelLike
+end
+
+MOI.is_empty(model::BridgedLayer) = MOI.is_empty(model.inner)
+MOI.supports_incremental_interface(::BridgedLayer) = true
+
+function MOI.inner_bridge_type(::Type{BridgedLayer{T}}, ::Type) where {T}
+    return T
+end
+
+function MOI.inner_bridge_type(
+    ::Type{BridgedLayer{Nothing}},
+    ::Type{T},
+) where {T}
+    return T
+end
+
+function test_inner_bridge_type()
+    B32, B64 = MOI.Bridges.Optimizer{Float32}, MOI.Bridges.Optimizer{Float64}
+    L = BridgedLayer{Float32}
+    factory = MOI.layers(L, DummyOptimizer)
+    raw = MOI.instantiate(factory; coefficient_type = Float32)
+    @test raw.inner isa MOI.Utilities.CachingOptimizer
+    @test raw.inner.optimizer isa DummyOptimizer
+
+    # An attributed, nested factory still receives the outer bridge request.
+    nested = MOI.layers(identity, MOI.OptimizerWithAttributes(factory))
+    model = MOI.instantiate(nested; with_bridge_type = Float64)
+    inner = model.model.inner
+    @test inner isa MOI.Bridges.LazyBridgeOptimizer
+    @test inner.model isa MOI.Utilities.CachingOptimizer{
+        DummyOptimizer,
+        MOI.Utilities.Model{Float32},
+    }
+
+    # An explicit matching bridge satisfies the request. A different explicit
+    # coefficient type keeps its own position in the stack.
+    for inner_factory in (
+        MOI.layers(B32, DummyOptimizer),
+        MOI.OptimizerWithAttributes(MOI.layers(B32, DummyOptimizer)),
+    )
+        model = MOI.instantiate(MOI.layers(B64, L, inner_factory))
+        @test typeof(model.model.inner) === typeof(inner)
+    end
+    model = MOI.instantiate(MOI.layers(B64, L, B64, DummyOptimizer))
+    @test model.model.inner.model isa MOI.Bridges.LazyBridgeOptimizer
+    @test model.model.inner.model.model.model_cache isa
+          MOI.Utilities.Model{Float64}
+
+    # Each opted-in layer gets its own boundary. A bridge in the middle only
+    # enables the trait for the layers below it.
+    model = MOI.instantiate(
+        MOI.layers(L, B64, L, BridgedLayer{Nothing}, DummyOptimizer),
+    )
+    @test model.inner.model isa L
+    @test model.inner.model.inner.model isa BridgedLayer{Nothing}
+    @test typeof(model.inner.model.inner.model.inner) === typeof(inner)
+    return
+end
+
 function test_layer_factory()
     calls = Ref(0)
     function solver()
@@ -264,6 +325,14 @@ function test_layer_default_cache()
 end
 
 function test_adjacent_single_bridge_layers()
+    Single = MOI.Bridges.Constraint.GreaterToLess{Float64}
+    Full = MOI.Bridges.Optimizer{Float64}
+    Solver = MOI.Utilities.Model{Float64}
+    @test isnothing(MOI.inner_bridge_type(Single, Float64))
+    outer = MOI.instantiate(MOI.layers(Full, Single, Solver))
+    @test outer.model.model isa Solver
+    both = MOI.instantiate(MOI.layers(Full, Single, Full, Solver))
+    @test both.model.model isa MOI.Bridges.LazyBridgeOptimizer{Solver}
     model = MOI.instantiate(
         MOI.layers(
             MOI.Bridges.Constraint.GreaterToLess{Float64},
