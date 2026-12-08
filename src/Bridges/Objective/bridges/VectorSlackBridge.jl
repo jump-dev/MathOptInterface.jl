@@ -184,8 +184,6 @@ function MOI.get(
     ::MOI.ObjectiveFunction{G},
     bridge::VectorSlackBridge{T,F,G},
 ) where {T,F,G<:MOI.AbstractVectorFunction}
-    f = MOI.VectorOfVariables(bridge.variables)
-
     con_f = MOI.get(model, MOI.ConstraintFunction(), bridge.constraint)
     if MOI.get(model, MOI.ObjectiveSense()) == MOI.MIN_SENSE
         # con_f = y - func so we need to negate it. Nothing to do in the
@@ -193,8 +191,10 @@ function MOI.get(
         con_f = MOI.Utilities.operate(-, T, con_f)
     end
     con_fs = MOI.Utilities.eachscalar(con_f)
-    f_map = Dict(i => fi for (i, fi) in zip(bridge.slacked_objectives, con_fs))
-    args = [get(f_map, i, x) for (i, x) in enumerate(bridge.variables)]
+    args = Vector{Union{MOI.VariableIndex,eltype(con_fs)}}(bridge.variables)
+    for (i, fi) in zip(bridge.slacked_objectives, con_fs)
+        args[i] = fi
+    end
     g = MOI.Utilities.operate(vcat, T, args...)
     slacks = bridge.variables[bridge.slacked_objectives]
     g = MOI.Utilities.remove_variable(g, slacks)
