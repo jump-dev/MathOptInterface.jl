@@ -82,7 +82,6 @@ jobs:
           - package: 'MAiNGO'
           - package: 'Manopt'
           - package: 'MathOptAI'
-          - package: 'MathOptSymbolicAD'
           - package: 'MathOptSetDistances'
           - package: 'Optim'
           - package: 'OSQP'
