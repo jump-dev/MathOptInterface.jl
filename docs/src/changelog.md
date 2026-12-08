@@ -18,11 +18,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Nonlinear.EvaluatorWithQuad`, including with custom inner evaluators (#3162)
 - Check coefficient types in constraint bridges so unsupported functions can
   fall back to another bridge (#3164)
+- Compute bridging costs, attribute index lists, and canonical constraint
+  functions in the nonlinear layer that owns the variables or constraints (#3166)
+- Preserve the QP objective in `Nonlinear.ModelWithQuad` when the inner model
+  rejects its replacement (#3171)
 
 ### Performance
 
 - Compute starting columns once when sorting constrained variables in
   `Utilities.default_copy_to` (#3161)
+- Avoid method invalidations when loading other packages by reconstructing
+  objectives by index in `Bridges.Objective.VectorSlackBridge` (#3169)
+
+### Other
+
+- Remove MathOptSymbolicAD from the solver test workflow (#3168)
 
 ## v1.56 (November 30, 2026)
 
