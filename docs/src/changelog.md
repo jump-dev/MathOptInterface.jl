@@ -27,8 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Compute starting columns once when sorting constrained variables in
   `Utilities.default_copy_to` (#3161)
-- Avoid method invalidations when loading other packages by reconstructing
-  objectives by index in `Bridges.Objective.VectorSlackBridge` (#3169)
+- Reconstruct objectives by index in `Bridges.Objective.VectorSlackBridge` to
+  avoid invalidating compiled methods when loading other packages (#3169)
 
 ### Other
 
