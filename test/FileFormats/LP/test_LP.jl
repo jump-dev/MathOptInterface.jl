@@ -740,7 +740,7 @@ function test_infinite_interval()
 end
 
 function test_split_interval_round_trip()
-    model = LP.Model(; interval_format = LP.kIntervalFormatSplit)
+    model = LP.Model(; interval_format = LP.INTERVAL_FORMAT_SPLIT)
     x, y = MOI.add_variables(model, 2)
     MOI.add_constraint(model, 1.0 + 3.0 * x + 4.0 * y, MOI.Interval(3.0, 11.0))
     round_trip = LP.Model()
@@ -757,7 +757,7 @@ function test_split_interval_round_trip()
 end
 
 function test_chained_interval_round_trip()
-    model = LP.Model(; interval_format = LP.kIntervalFormatChained)
+    model = LP.Model(; interval_format = LP.INTERVAL_FORMAT_CHAINED)
     x = MOI.add_variable(model)
     f = 2.0 * x * x + 1.0
     set = MOI.Interval(-2.0, 3.0)
@@ -783,7 +783,7 @@ function test_slack_interval_round_trip()
             format = MOI.FileFormats.FORMAT_LP,
             maximum_length,
             generic_names,
-            interval_format = LP.kIntervalFormatSlack,
+            interval_format = LP.INTERVAL_FORMAT_SLACK,
         )
         x = MOI.add_variable(model)
         MOI.set(model, MOI.VariableName(), x, "s")
@@ -810,8 +810,8 @@ end
 
 function test_integer_interval_constant()
     for (format, rows) in [
-        (LP.kIntervalFormatSlack, ["-1 s + 3 x = 128"]),
-        (LP.kIntervalFormatSplit, ["3 x >= 129", "3 x <= 135"]),
+        (LP.INTERVAL_FORMAT_SLACK, ["-1 s + 3 x = 128"]),
+        (LP.INTERVAL_FORMAT_SPLIT, ["3 x >= 129", "3 x <= 135"]),
     ]
         model = LP.Model(; coefficient_type = Int8, interval_format = format)
         x = MOI.add_variable(model)

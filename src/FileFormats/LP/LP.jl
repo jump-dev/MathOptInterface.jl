@@ -69,9 +69,9 @@ end
 
 @enum(
     IntervalFormat,
-    kIntervalFormatSlack,
-    kIntervalFormatSplit,
-    kIntervalFormatChained,
+    INTERVAL_FORMAT_SLACK,
+    INTERVAL_FORMAT_SPLIT,
+    INTERVAL_FORMAT_CHAINED,
 )
 
 struct Options
@@ -82,7 +82,7 @@ struct Options
 end
 
 function get_options(m::Model)::Options
-    default_options = Options(255, false, false, kIntervalFormatSlack)
+    default_options = Options(255, false, false, INTERVAL_FORMAT_SLACK)
     return get(m.ext, :LP_OPTIONS, default_options)
 end
 
@@ -92,7 +92,7 @@ end
         warn::Bool = false,
         coefficient_type::Type{T} = Float64,
         generic_names::Bool = false,
-        interval_format::IntervalFormat = kIntervalFormatSlack,
+        interval_format::IntervalFormat = INTERVAL_FORMAT_SLACK,
     ) where {T}
 
 Create an empty instance of FileFormats.LP.Model.
@@ -111,12 +111,12 @@ Keyword arguments are:
    with the generic names `C\$i` and `R\$i` for the i'th column and row
    respectively.
 
- - `interval_format::IntervalFormat = kIntervalFormatSlack` controls how affine
+ - `interval_format::IntervalFormat = INTERVAL_FORMAT_SLACK` controls how affine
    and quadratic interval constraints are written. For `l <= f(x) <= u`,
-   `kIntervalFormatSlack` introduces a variable `s` equal to `f(x)` with bounds
-   `l <= s <= u`. `kIntervalFormatSplit` writes two inequalities, keeping the
+   `INTERVAL_FORMAT_SLACK` introduces a variable `s` equal to `f(x)` with bounds
+   `l <= s <= u`. `INTERVAL_FORMAT_SPLIT` writes two inequalities, keeping the
    constraint name on the lower-bound row. Both formats simplify fixed and
-   one-sided intervals and omit unbounded intervals. `kIntervalFormatChained`
+   one-sided intervals and omit unbounded intervals. `INTERVAL_FORMAT_CHAINED`
    writes the interval as a single chained inequality, which MOI can read but
    many other LP readers reject.
 """
@@ -125,7 +125,7 @@ function Model(;
     warn::Bool = false,
     coefficient_type::Type{T} = Float64,
     generic_names::Bool = false,
-    interval_format::IntervalFormat = kIntervalFormatSlack,
+    interval_format::IntervalFormat = INTERVAL_FORMAT_SLACK,
     kwargs...,
 ) where {T}
     if !isempty(kwargs)

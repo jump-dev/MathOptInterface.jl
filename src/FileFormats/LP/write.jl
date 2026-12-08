@@ -207,12 +207,14 @@ function _write_constraint(
 ) where {T,F}
     set = MOI.get(model, MOI.ConstraintSet(), index)
     format = get_options(model).interval_format
-    if format != kIntervalFormatChained && set.lower == -Inf && set.upper == Inf
+    if format != INTERVAL_FORMAT_CHAINED &&
+       set.lower == -Inf &&
+       set.upper == Inf
         return
     end
     print(io, MOI.get(model, MOI.ConstraintName(), index), ": ")
     f = MOI.get(model, MOI.ConstraintFunction(), index)
-    if format == kIntervalFormatChained
+    if format == INTERVAL_FORMAT_CHAINED
         _print_shortest(io, set.lower)
         print(io, " <= ")
         _write_row(io, model, f, MOI.LessThan(set.upper), variable_names)
@@ -222,7 +224,7 @@ function _write_constraint(
     if T <: Integer
         f = convert(MOI.Utilities.similar_type(F, widen(signed(T))), f)
     end
-    if format == kIntervalFormatSlack &&
+    if format == INTERVAL_FORMAT_SLACK &&
        set.lower != set.upper &&
        set.lower != -Inf &&
        set.upper != Inf
