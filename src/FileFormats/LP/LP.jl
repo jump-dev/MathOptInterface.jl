@@ -67,14 +67,22 @@ function MOI.supports(
     return true
 end
 
+@enum(
+    IntervalFormat,
+    kIntervalFormatSlack,
+    kIntervalFormatSplit,
+    kIntervalFormatChained,
+)
+
 struct Options
     maximum_length::Int
     warn::Bool
     generic_names::Bool
+    interval_format::IntervalFormat
 end
 
-function get_options(m::Model)
-    default_options = Options(255, false, false)
+function get_options(m::Model)::Options
+    default_options = Options(255, false, false, kIntervalFormatSlack)
     return get(m.ext, :LP_OPTIONS, default_options)
 end
 
@@ -84,6 +92,7 @@ end
         warn::Bool = false,
         coefficient_type::Type{T} = Float64,
         generic_names::Bool = false,
+        interval_format::IntervalFormat = kIntervalFormatSlack,
     ) where {T}
 
 Create an empty instance of FileFormats.LP.Model.
@@ -101,12 +110,22 @@ Keyword arguments are:
  - `generic_names::Bool=false`: strip all names in the model and replace them
    with the generic names `C\$i` and `R\$i` for the i'th column and row
    respectively.
+
+ - `interval_format::IntervalFormat = kIntervalFormatSlack` controls how affine
+   and quadratic interval constraints are written. For `l <= f(x) <= u`,
+   `kIntervalFormatSlack` introduces a variable `s` equal to `f(x)` with bounds
+   `l <= s <= u`. `kIntervalFormatSplit` writes two inequalities, keeping the
+   constraint name on the lower-bound row. Both formats simplify fixed and
+   one-sided intervals and omit unbounded intervals. `kIntervalFormatChained`
+   writes the interval as a single chained inequality, which MOI can read but
+   many other LP readers reject.
 """
 function Model(;
     maximum_length::Int = 255,
     warn::Bool = false,
     coefficient_type::Type{T} = Float64,
     generic_names::Bool = false,
+    interval_format::IntervalFormat = kIntervalFormatSlack,
     kwargs...,
 ) where {T}
     if !isempty(kwargs)
@@ -116,7 +135,7 @@ function Model(;
         )
     end
     model = Model{T}()
-    options = Options(maximum_length, warn, generic_names)
+    options = Options(maximum_length, warn, generic_names, interval_format)
     model.ext[:LP_OPTIONS] = options
     return model
 end
