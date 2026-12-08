@@ -90,6 +90,37 @@ function MOI.get(model::ModelWithQuad, attr::MOI.AbstractModelAttribute)
     return MOI.get(model.inner, attr)
 end
 
+# Compute derived attributes at the layer that owns the variables or rows.
+# The inner model may have its own implementation for the types it handles.
+function MOI.get(
+    model::ModelWithQuad{T},
+    attr::Union{
+        MOI.VariableBridgingCost{MOI.Reals},
+        MOI.VariableBridgingCost{<:_QPSet{T}},
+        MOI.ListOfVariablesWithAttributeSet,
+    },
+) where {T}
+    return MOI.get_fallback(model, attr)
+end
+
+function MOI.get(
+    model::ModelWithQuad{T},
+    attr::Union{
+        MOI.ConstraintBridgingCost{F,S},
+        MOI.ListOfConstraintsWithAttributeSet{F,S},
+    },
+) where {T,F<:Union{MOI.VariableIndex,_QPFunction{T}},S<:_QPSet{T}}
+    return MOI.get_fallback(model, attr)
+end
+
+function MOI.get(
+    model::ModelWithQuad{T},
+    attr::MOI.CanonicalConstraintFunction,
+    ci::MOI.ConstraintIndex{F,S},
+) where {T,F<:Union{MOI.VariableIndex,_QPFunction{T}},S<:_QPSet{T}}
+    return MOI.get_fallback(model, attr, ci)
+end
+
 function MOI.set(model::ModelWithQuad, attr::MOI.AbstractModelAttribute, value)
     return MOI.set(model.inner, attr, value)
 end
