@@ -7,6 +7,33 @@ CurrentModule = MathOptInterface
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v1.56.1 (December 8, 2026)
+
+### Fixed
+
+- Support custom parameter storage in the inner model of
+  `Nonlinear.ModelWithQuad` through the `MOI.Parameter` interface (#3163)
+- Sum repeated coefficients when writing MPS files (#3160)
+- Use the model's objective sink to set `NLPBlockData.has_objective` for
+  `Nonlinear.EvaluatorWithQuad`, including with custom inner evaluators (#3162)
+- Check coefficient types in constraint bridges so unsupported functions can
+  fall back to another bridge (#3164)
+- Compute bridging costs, attribute index lists, and canonical constraint
+  functions in the nonlinear layer that owns the variables or constraints (#3166)
+- Preserve the QP objective in `Nonlinear.ModelWithQuad` when the inner model
+  rejects its replacement (#3171)
+
+### Performance
+
+- Compute starting columns once when sorting constrained variables in
+  `Utilities.default_copy_to` (#3161)
+- Reconstruct objectives by index in `Bridges.Objective.VectorSlackBridge` to
+  avoid invalidating compiled methods when loading other packages (#3169)
+
+### Other
+
+- Remove MathOptSymbolicAD from the solver test workflow (#3168)
+
 ## v1.56 (November 30, 2026)
 
 ### Added
