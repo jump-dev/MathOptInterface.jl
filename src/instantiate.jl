@@ -105,7 +105,8 @@ a particular position, include `Utilities.CachingOptimizer` there.
 A full [`Bridges.Optimizer`](@ref) enables automatic bridges below the layers
 that opt in via [`inner_bridge_type`](@ref). JuMP supplies this outer bridge by
 default. Without a full bridge, the stack contains only the requested layers
-and any necessary caches.
+and any necessary caches. Use [`without_inner_bridge`](@ref) to skip an
+automatic bridge at a particular layer.
 
 ## Examples
 
@@ -181,6 +182,34 @@ coefficient type for subsequent queries. Single bridges and caching optimizers
 use the default.
 """
 inner_bridge_type(layer, ::Type) = nothing
+
+struct _WithoutInnerBridge
+    layer::Any
+end
+
+"""
+    without_inner_bridge(layer)
+
+Use `without_inner_bridge(layer)` in [`layers`](@ref) to skip the automatic
+bridge requested by [`inner_bridge_type`](@ref) for this occurrence of `layer`.
+Subsequent layers can still request their own bridges, and explicit bridges
+keep their positions. [`instantiate`](@ref) uses the original layer constructor
+and its usual cache policy.
+
+```julia
+factory = MOI.layers(
+    DiffOpt.Optimizer,
+    MOI.without_inner_bridge(POI.Optimizer),
+    Dualization.DualOptimizer,
+    HiGHS.Optimizer,
+)
+model = JuMP.Model(factory)
+```
+"""
+without_inner_bridge(layer) = _WithoutInnerBridge(layer)
+
+# An explicit full bridge supplies its own coefficient type to its inner layers.
+without_inner_bridge(bridge::Type{<:Bridges.Optimizer}) = bridge
 
 _outer_layer(factory) = nothing
 _outer_layer(factory::_OptimizerLayer) = factory.layer
@@ -353,6 +382,14 @@ function instantiate(
         )
     end
     return _check_optimizer(layer(inner))
+end
+
+function instantiate(
+    wrapper::_WithoutInnerBridge,
+    (@nospecialize inner_factory);
+    coefficient_type::Type = Float64,
+)
+    return instantiate(wrapper.layer, inner_factory; coefficient_type)
 end
 
 function instantiate(

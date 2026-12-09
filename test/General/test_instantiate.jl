@@ -273,6 +273,41 @@ function test_inner_bridge_type()
     return
 end
 
+function test_without_inner_bridge()
+    B32, B64 = MOI.Bridges.Optimizer{Float32}, MOI.Bridges.Optimizer{Float64}
+    Layer = BridgedLayer{Float64}
+    wrapped = MOI.without_inner_bridge(Layer)
+    @test isnothing(MOI.inner_bridge_type(wrapped, Float32))
+
+    # Skipping Layer's Float64 bridge passes Float32 on to the next layer.
+    model = MOI.instantiate(
+        MOI.layers(B32, wrapped, BridgedLayer{Nothing}, DummyOptimizer),
+    )
+    @test model.model isa Layer
+    @test model.model.inner isa BridgedLayer{Nothing}
+    inner = model.model.inner.inner
+    @test inner isa MOI.Bridges.LazyBridgeOptimizer
+    @test inner.model.model_cache isa MOI.Utilities.Model{Float32}
+
+    # The first Layer still requests B64. The explicit B32 below the second
+    # occurrence is also part of the resulting stack.
+    model = MOI.instantiate(
+        MOI.layers(
+            Layer,
+            MOI.without_inner_bridge(B64),
+            wrapped,
+            B32,
+            DummyOptimizer,
+        );
+        with_bridge_type = Float32,
+    )
+    @test model.model isa Layer
+    @test model.model.inner isa MOI.Bridges.LazyBridgeOptimizer
+    @test model.model.inner.model isa Layer
+    @test typeof(model.model.inner.model.inner) === typeof(inner)
+    return
+end
+
 function test_layer_factory()
     calls = Ref(0)
     function solver()
@@ -321,6 +356,27 @@ function test_layer_default_cache()
         MOI.instantiate(MOI.layers(ModifyingLayer, MOI.Utilities.MockOptimizer))
     @test incremental.inner isa MOI.Utilities.CachingOptimizer
     @test incremental.inner.optimizer isa MOI.Utilities.MockOptimizer
+    return
+end
+
+function test_without_inner_bridge_layer_construction()
+    # CachingOptimizer specializes instantiate(layer, factory).
+    Caching = MOI.Utilities.CachingOptimizer
+    model = MOI.instantiate(
+        MOI.layers(MOI.without_inner_bridge(Caching), DummyOptimizer);
+        coefficient_type = Float32,
+    )
+    @test model isa Caching{DummyOptimizer,MOI.Utilities.Model{Float32}}
+
+    # ModifyingLayer requests a mutable cache even for an incremental solver.
+    model = MOI.instantiate(
+        MOI.without_inner_bridge(ModifyingLayer),
+        MOI.Utilities.MockOptimizer;
+        coefficient_type = Float32,
+    )
+    @test model isa ModifyingLayer
+    @test model.inner.model_cache isa
+          MOI.Utilities.UniversalFallback{MOI.Utilities.Model{Float32}}
     return
 end
 
