@@ -203,10 +203,7 @@ function test_layers()
         # An explicit cache is also sufficient for the outer bridge.
         model = MOI.instantiate(MOI.layers(Bridge, Caching, DummyOptimizer))
         @test model.model isa Caching{DummyOptimizer,MOI.Utilities.Model{T}}
-        model = MOI.instantiate(
-            MOI.layers(Caching, DummyOptimizer);
-            coefficient_type = T,
-        )
+        model = MOI.instantiate(DummyOptimizer; with_cache_type = T)
         @test model isa Caching{DummyOptimizer,MOI.Utilities.Model{T}}
     end
     return
@@ -215,6 +212,8 @@ end
 struct BridgedLayer{T} <: MOI.AbstractOptimizer
     inner::MOI.ModelLike
 end
+
+MOI.coefficient_type(::Type{BridgedLayer{T}}) where {T<:Number} = T
 
 MOI.is_empty(model::BridgedLayer) = MOI.is_empty(model.inner)
 MOI.supports_incremental_interface(::BridgedLayer) = true
@@ -234,8 +233,8 @@ function test_inner_bridge_type()
     B32, B64 = MOI.Bridges.Optimizer{Float32}, MOI.Bridges.Optimizer{Float64}
     L = BridgedLayer{Float32}
     factory = MOI.layers(L, DummyOptimizer)
-    raw = MOI.instantiate(factory; coefficient_type = Float32)
-    @test raw.inner isa MOI.Utilities.CachingOptimizer
+    raw = MOI.instantiate(factory)
+    @test raw.inner.model_cache isa MOI.Utilities.Model{Float32}
     @test raw.inner.optimizer isa DummyOptimizer
 
     # An attributed, nested factory still receives the outer bridge request.
@@ -330,30 +329,28 @@ function test_layer_factory()
 end
 
 # This layer modifies the model between solves and needs a mutable cache.
-struct ModifyingLayer <: MOI.AbstractOptimizer
+struct ModifyingLayer{T} <: MOI.AbstractOptimizer
     inner::MOI.ModelLike
 end
 
 MOI.is_empty(model::ModifyingLayer) = MOI.is_empty(model.inner)
 
-function MOI.default_cache(
-    ::Type{ModifyingLayer},
-    ::MOI.ModelLike,
-    ::Type{T},
-) where {T}
-    return MOI.Utilities.UniversalFallback(MOI.Utilities.Model{T}())
+MOI.coefficient_type(::Type{ModifyingLayer{T}}) where {T} = T
+
+function MOI.default_cache(layer::Type{<:ModifyingLayer}, ::MOI.ModelLike)
+    return MOI.Utilities.UniversalFallback(
+        MOI.Utilities.Model{MOI.coefficient_type(layer)}(),
+    )
 end
 
 function test_layer_default_cache()
-    model = MOI.instantiate(
-        MOI.layers(ModifyingLayer, DummyOptimizer);
-        coefficient_type = Float32,
-    )
+    model = MOI.instantiate(MOI.layers(ModifyingLayer{Float32}, DummyOptimizer))
     @test model.inner.model_cache isa
           MOI.Utilities.UniversalFallback{MOI.Utilities.Model{Float32}}
     @test model.inner.optimizer isa DummyOptimizer
-    incremental =
-        MOI.instantiate(MOI.layers(ModifyingLayer, MOI.Utilities.MockOptimizer))
+    incremental = MOI.instantiate(
+        MOI.layers(ModifyingLayer{Float32}, MOI.Utilities.MockOptimizer),
+    )
     @test incremental.inner isa MOI.Utilities.CachingOptimizer
     @test incremental.inner.optimizer isa MOI.Utilities.MockOptimizer
     return
@@ -363,20 +360,82 @@ function test_without_inner_bridge_layer_construction()
     # CachingOptimizer specializes instantiate(layer, factory).
     Caching = MOI.Utilities.CachingOptimizer
     model = MOI.instantiate(
-        MOI.layers(MOI.without_inner_bridge(Caching), DummyOptimizer);
-        coefficient_type = Float32,
-    )
+        MOI.layers(
+            BridgedLayer{Float32},
+            MOI.without_inner_bridge(Caching),
+            DummyOptimizer,
+        ),
+    ).inner
     @test model isa Caching{DummyOptimizer,MOI.Utilities.Model{Float32}}
 
     # ModifyingLayer requests a mutable cache even for an incremental solver.
     model = MOI.instantiate(
-        MOI.without_inner_bridge(ModifyingLayer),
-        MOI.Utilities.MockOptimizer;
-        coefficient_type = Float32,
+        MOI.without_inner_bridge(ModifyingLayer{Float32}),
+        MOI.Utilities.MockOptimizer,
     )
     @test model isa ModifyingLayer
     @test model.inner.model_cache isa
           MOI.Utilities.UniversalFallback{MOI.Utilities.Model{Float32}}
+    return
+end
+
+function test_cache_coefficient_type()
+    B64 = MOI.Bridges.Optimizer{Float64}
+    L32 = MOI.without_inner_bridge(BridgedLayer{Float32})
+    @test MOI.coefficient_type(L32) === Float32
+    for factory in (
+        MOI.layers(L32, DummyOptimizer),
+        MOI.layers(L32, MOI.Utilities.CachingOptimizer, DummyOptimizer),
+    )
+        model = MOI.instantiate(MOI.layers(B64, factory))
+        @test model.model.inner.model_cache isa MOI.Utilities.Model{Float32}
+    end
+    # A missing type is queried only when the layer actually needs a cache.
+    @test MOI.instantiate(MOI.layers(identity, MOI.Utilities.Model{Int})) isa
+          MOI.Utilities.Model{Int}
+    @test !applicable(MOI.coefficient_type, identity)
+    @test_throws MethodError MOI.instantiate(
+        MOI.layers(identity, DummyOptimizer),
+    )
+    @test MOI.instantiate(MOI.layers(BatchLayer, DummyOptimizer)).inner isa
+          DummyOptimizer
+    # Standalone and explicitly placed caches work with untyped layers, too.
+    Caching = MOI.Utilities.CachingOptimizer
+    for factory in (
+        MOI.layers(Caching, DummyOptimizer),
+        MOI.layers(identity, Caching, DummyOptimizer),
+    )
+        @test MOI.instantiate(factory).model_cache isa
+              MOI.Utilities.Model{Float64}
+    end
+    @test MOI.instantiate(Caching, DummyOptimizer).model_cache isa
+          MOI.Utilities.Model{Float64}
+    return
+end
+
+function test_single_bridge_cache_coefficient_type()
+    # Exercise every built-in single-bridge constructor, including opt-in
+    # bridges and aliases whose coefficient is not the first type parameter.
+    for mod in
+        (MOI.Bridges.Variable, MOI.Bridges.Constraint, MOI.Bridges.Objective)
+        for name in names(mod; all = true)
+            if !isdefined(mod, name)
+                continue
+            end
+            layer = getfield(mod, name)
+            if layer isa UnionAll &&
+               layer <: mod.SingleBridgeOptimizer &&
+               layer !== mod.SingleBridgeOptimizer
+                @test MOI.coefficient_type(layer{Float32}) === Float32
+            end
+        end
+    end
+    layer = MOI.Bridges.Constraint.NumberConversion{Float32}
+    model = MOI.instantiate(
+        MOI.layers(layer, DummyOptimizer);
+        with_bridge_type = Float64,
+    )
+    @test model.model.model.model_cache isa MOI.Utilities.Model{Float32}
     return
 end
 

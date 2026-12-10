@@ -23,6 +23,60 @@ for filename in readdir(joinpath(@__DIR__, "bridges"); join = true)
     end
 end
 
+for BT in (
+    AllDifferentToCountDistinctBridge,
+    BinPackingToMILPBridge,
+    CircuitToMILPBridge,
+    ComplexNormInfinityToSecondOrderConeBridge,
+    CountAtLeastToCountBelongsBridge,
+    CountBelongsToMILPBridge,
+    CountDistinctToMILPBridge,
+    CountGreaterThanToMILPBridge,
+    DualGeoMeanBridge,
+    DualRelativeEntropyBridge,
+    ExponentialConeToScalarNonlinearFunctionBridge,
+    FunctionConversionBridge,
+    GeoMeanBridge,
+    GeoMeanToPowerBridge,
+    GeoMeantoRelEntrBridge,
+    IndicatorActiveOnFalseBridge,
+    IndicatorSOS1Bridge,
+    IndicatorSetMapBridge,
+    IndicatorToMILPBridge,
+    InequalityToComplementsBridge,
+    IntegerToZeroOneBridge,
+    IntervalToHyperRectangleBridge,
+    LogDetBridge,
+    MultiSetMapBridge,
+    NormNuclearBridge,
+    NormOneBridge,
+    NormSpectralBridge,
+    NormToPowerBridge,
+    NumberConversionBridge,
+    QuadtoSOCBridge,
+    ReifiedAllDifferentToCountDistinctBridge,
+    ReifiedCountDistinctToMILPBridge,
+    RelativeEntropyBridge,
+    RootDetBridge,
+    SOS1ToMILPBridge,
+    SOS2ToMILPBridge,
+    ScalarizeBridge,
+    SemiToBinaryBridge,
+    SplitComplexEqualToBridge,
+    SplitComplexIndicatorEqualToBridge,
+    SplitComplexZerosBridge,
+    SplitHyperRectangleBridge,
+    SplitIntervalBridge,
+    SquareBridge,
+    TableToMILPBridge,
+    VectorizeBridge,
+    ZeroOneBridge,
+    _AbstractSOCtoNonConvexQuadBridge,
+    _AbstractSlackBridge,
+)
+    @eval MOI.coefficient_type(::Type{<:$BT{T}}) where {T} = T
+end
+
 """
     add_all_bridges(model, ::Type{T}) where {T}
 

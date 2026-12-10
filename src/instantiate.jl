@@ -98,9 +98,12 @@ Instantiating the same factory twice builds two independent stacks.
 
 By default, insert a [`Utilities.CachingOptimizer`](@ref) if the layer
 [`requires_incremental_interface`](@ref) and its inner model returns `false`
-for [`supports_incremental_interface`](@ref). A layer can specialize
-[`default_cache`](@ref) if it needs additional operations. To force a cache at
-a particular position, include `Utilities.CachingOptimizer` there.
+for [`supports_incremental_interface`](@ref). The cache uses the requesting
+layer's [`coefficient_type`](@ref). A layer can specialize [`default_cache`](@ref)
+if it needs additional operations. To force a cache at a particular position,
+include `Utilities.CachingOptimizer` there. An explicit cache uses its
+immediately enclosing layer's coefficient type, or `Float64` when that layer
+does not declare one or the cache is outermost.
 
 A full [`Bridges.Optimizer`](@ref) enables automatic bridges below the layers
 that opt in via [`inner_bridge_type`](@ref). JuMP supplies this outer bridge by
@@ -148,7 +151,8 @@ end
 Return whether the layer constructor `layer` needs an inner model that supports
 incremental construction. [`layers`](@ref) assumes `true` by default. Layers
 that load their inner model using [`copy_to`](@ref) or two-argument
-[`optimize!`](@ref) can return `false` to accept a copy-only optimizer.
+[`optimize!`](@ref) can return `false` to accept a copy-only optimizer. Layers
+that need an automatic cache must implement [`coefficient_type`](@ref).
 
 ```julia
 MOI.requires_incremental_interface(::Type{<:MyBatchLayer}) = false
@@ -187,6 +191,8 @@ struct _WithoutInnerBridge
     layer::Any
 end
 
+coefficient_type(wrapper::_WithoutInnerBridge) = coefficient_type(wrapper.layer)
+
 """
     without_inner_bridge(layer)
 
@@ -208,8 +214,9 @@ model = JuMP.Model(factory)
 """
 without_inner_bridge(layer) = _WithoutInnerBridge(layer)
 
-# An explicit full bridge supplies its own coefficient type to its inner layers.
+# Explicit bridge and cache constructors are recognized when placing layers.
 without_inner_bridge(bridge::Type{<:Bridges.Optimizer}) = bridge
+without_inner_bridge(cache::Type{Utilities.CachingOptimizer}) = cache
 
 _outer_layer(factory) = nothing
 _outer_layer(factory::_OptimizerLayer) = factory.layer
@@ -255,7 +262,10 @@ function _check_optimizer(optimizer)
     return optimizer
 end
 
-function _instantiate_and_check((@nospecialize optimizer_constructor), T)
+function _instantiate_and_check(
+    (@nospecialize optimizer_constructor),
+    cache_for,
+)
     if !applicable(optimizer_constructor)
         error(_INSTANTIATE_NOT_CALLABLE_MESSAGE)
     end
@@ -264,28 +274,54 @@ end
 
 function _instantiate_and_check(
     optimizer_constructor::OptimizerWithAttributes,
-    T,
+    cache_for,
 )
-    optimizer =
-        _instantiate_and_check(optimizer_constructor.optimizer_constructor, T)
+    optimizer = _instantiate_and_check(
+        optimizer_constructor.optimizer_constructor,
+        cache_for,
+    )
     for param in optimizer_constructor.params
         set(optimizer, param.first, param.second)
     end
     return optimizer
 end
 
-_layer_coefficient_type(layer, T) = T
+coefficient_type(::Type{Bridges.Optimizer{T}}) where {T} = T
 
-_layer_coefficient_type(::Type{Bridges.Optimizer{T}}, _) where {T} = T
+function coefficient_type(
+    ::Type{
+        <:Union{
+            Bridges.Variable.SingleBridgeOptimizer{BT},
+            Bridges.Constraint.SingleBridgeOptimizer{BT},
+            Bridges.Objective.SingleBridgeOptimizer{BT},
+        },
+    },
+) where {BT}
+    return coefficient_type(BT)
+end
 
-function _instantiate_and_check(factory::_OptimizerLayer, T)
-    return instantiate(factory.layer, factory.inner; coefficient_type = T)
+# An explicit cache may also be placed at the top or below an untyped layer.
+_explicit_cache_type(::Val{T}) where {T} = T
+
+function _explicit_cache_type(layer)
+    if applicable(coefficient_type, layer)
+        return coefficient_type(layer)
+    end
+    return Float64
+end
+
+function _instantiate_and_check(factory::_OptimizerLayer, cache_for)
+    if factory.layer === Utilities.CachingOptimizer
+        inner = _instantiate_and_check(factory.inner, cache_for)
+        cache = default_cache(inner, _explicit_cache_type(cache_for))
+        return Utilities.CachingOptimizer(cache, inner)
+    end
+    return instantiate(factory.layer, factory.inner)
 end
 
 """
     instantiate(
         optimizer_constructor;
-        coefficient_type::Type = Float64,
         with_cache_type::Union{Nothing,Type} = nothing,
         with_bridge_type::Union{Nothing,Type} = nothing,
     )
@@ -298,9 +334,7 @@ Create an empty optimizer from a factory by
  * constructing the stack described by [`layers`](@ref), or
  * calling `optimizer_constructor()` if `optimizer_constructor` is callable.
 
-`coefficient_type` selects the coefficient type of automatic caches in a layer
-stack. A requested cache or bridge type supplies the coefficient type for its
-inner layers.
+Layers select the type of their automatic caches with [`coefficient_type`](@ref).
 
 ## with_cache_type
 
@@ -326,7 +360,6 @@ must be the same type.
 """
 function instantiate(
     (@nospecialize optimizer_constructor);
-    coefficient_type::Type = Float64,
     with_bridge_type::Union{Nothing,Type} = nothing,
     with_cache_type::Union{Nothing,Type} = nothing,
 )
@@ -339,7 +372,6 @@ function instantiate(
                 "`with_cache_type = $with_cache_type`",
             )
         end
-        coefficient_type = with_cache_type
         optimizer_constructor =
             layers(Utilities.CachingOptimizer, optimizer_constructor)
     end
@@ -347,11 +379,14 @@ function instantiate(
         optimizer_constructor =
             layers(Bridges.Optimizer{with_bridge_type}, optimizer_constructor)
     end
-    return _instantiate_and_check(optimizer_constructor, coefficient_type)
+    return _instantiate_and_check(
+        optimizer_constructor,
+        Val(something(with_cache_type, Float64)),
+    )
 end
 
 """
-    instantiate(layer, inner_factory; coefficient_type::Type = Float64)
+    instantiate(layer, inner_factory)
 
 Construct one layer of a [`layers`](@ref) stack. Instantiate `inner_factory`,
 apply the cache selected by [`default_cache`](@ref), and call `layer(inner)`
@@ -361,17 +396,13 @@ Layers that need the factory itself, for example to create independent
 subproblems, can specialize this method on their constructor. Each call must
 return a fresh, empty [`ModelLike`](@ref).
 """
-function instantiate(
-    layer,
-    (@nospecialize inner_factory);
-    coefficient_type::Type = Float64,
-)
-    T = _layer_coefficient_type(layer, coefficient_type)
+function instantiate(layer, (@nospecialize inner_factory))
     if layer isa Type{<:Bridges.Optimizer}
-        inner_factory = _with_inner_bridges(inner_factory, T)
+        inner_factory =
+            _with_inner_bridges(inner_factory, coefficient_type(layer))
     end
-    inner = _instantiate_and_check(inner_factory, T)
-    cache = default_cache(layer, inner, T)
+    inner = _instantiate_and_check(inner_factory, layer)
+    cache = default_cache(layer, inner)
     if cache !== nothing
         inner = Utilities.CachingOptimizer(cache, inner)
     end
@@ -386,27 +417,21 @@ end
 
 function instantiate(
     wrapper::_WithoutInnerBridge,
-    (@nospecialize inner_factory);
-    coefficient_type::Type = Float64,
+    (@nospecialize inner_factory),
 )
-    return instantiate(wrapper.layer, inner_factory; coefficient_type)
+    return instantiate(wrapper.layer, inner_factory)
 end
 
 function instantiate(
     ::Type{Utilities.CachingOptimizer},
-    (@nospecialize inner_factory);
-    coefficient_type::Type = Float64,
+    (@nospecialize inner_factory),
 )
-    inner = _instantiate_and_check(inner_factory, coefficient_type)
-    return Utilities.CachingOptimizer(
-        default_cache(inner, coefficient_type),
-        inner,
-    )
+    return instantiate(inner_factory; with_cache_type = Float64)
 end
 
 """
     default_cache(optimizer::ModelLike, ::Type{T}) where {T}
-    default_cache(layer, optimizer::ModelLike, ::Type{T}) where {T}
+    default_cache(layer, optimizer::ModelLike)
 
 Return a new instance of the default model type to be used as cache for
 `optimizer` in a [`Utilities.CachingOptimizer`](@ref) for holding constraints
@@ -414,21 +439,21 @@ of coefficient type `T`. The default is
 `Utilities.UniversalFallback(Utilities.Model{T}())`. Solvers that can copy
 efficiently from a particular model type may return an instance of that type.
 
-The three-argument method selects a cache for the boundary between the layer
-constructor `layer` and `optimizer`. Return `nothing` when the layer can use
-`optimizer` directly. By default, it returns `default_cache(optimizer, T)` if
-the layer needs an incremental interface that the optimizer does not support,
-and `nothing` otherwise. A layer that needs to change the sparsity pattern
-after solving can request a mutable cache even above an incremental optimizer.
+The layer method selects a cache for the boundary between `layer` and
+`optimizer`. Return `nothing` when the layer can use `optimizer` directly.
+If the layer needs an incremental interface and the optimizer lacks it, the
+default implementation returns `default_cache(optimizer, coefficient_type(layer))`.
+A layer that changes the sparsity pattern after solving can request a mutable
+cache even above an incremental optimizer.
 """
 function default_cache(::ModelLike, ::Type{T}) where {T}
     return Utilities.UniversalFallback(Utilities.Model{T}())
 end
 
-function default_cache(layer, optimizer::ModelLike, ::Type{T}) where {T}
+function default_cache(layer, optimizer::ModelLike)
     if requires_incremental_interface(layer) &&
        !supports_incremental_interface(optimizer)
-        return default_cache(optimizer, T)
+        return default_cache(optimizer, coefficient_type(layer))
     end
     return nothing
 end
