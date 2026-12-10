@@ -18,6 +18,7 @@
 #  * Nonlinear
 #  * Test
 #  * Utilities
+#  * Invalidations [opt-in, Julia 1.13.4]
 #  * JuliaC [opt-in]
 
 # JuliaC is off by default because it requires instantiating the

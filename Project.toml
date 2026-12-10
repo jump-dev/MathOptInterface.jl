@@ -41,6 +41,8 @@ OrderedCollections = "1.1, 2"
 ParallelTestRunner = "2.4.1"
 PrecompileTools = "1.0.1"
 Printf = "1"
+SnoopCompile = "3"
+SnoopCompileCore = "3"
 SparseArrays = "1"
 SpecialFunctions = "1, 2"
 Test = "1"
@@ -52,6 +54,8 @@ CliqueTrees = "60701a23-6482-424a-84db-faee86b9b1f8"
 JSONSchema = "7d188eb4-7ad8-530c-ae41-71a32a6d4692"
 JuliaC = "acedd4c2-ced6-4a15-accc-2607eb759ba2"
 ParallelTestRunner = "d3525ed8-44d0-4b2c-a655-542cee43accc"
+SnoopCompile = "aa65fe97-06da-5843-b5b1-d5d13cad87d2"
+SnoopCompileCore = "e2b509da-e806-4183-be48-004708413034"
 
 [targets]
-test = ["BenchmarkTools", "CliqueTrees", "JSONSchema", "JuliaC", "ParallelTestRunner"]
+test = ["BenchmarkTools", "CliqueTrees", "JSONSchema", "JuliaC", "ParallelTestRunner", "SnoopCompile", "SnoopCompileCore"]
