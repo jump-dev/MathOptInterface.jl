@@ -108,14 +108,28 @@ end
 function test_IndexMap()
     map = MOIU.IndexMap()
     @test length(map) == 0
+    @test isempty(map)
     @test occursin("Utilities.IndexMap()", sprint(show, map))
     x = MOI.VariableIndex(1)
     y = MOI.VariableIndex(2)
     cx = MOI.ConstraintIndex{MOI.VariableIndex,MOI.Integer}(1)
     cy = MOI.ConstraintIndex{MOI.VariableIndex,MOI.Integer}(2)
     map = MOIU.IndexMap(Dict(x => y), DoubleDicts.IndexDoubleDict())
+    @test !isempty(map)
     map[cx] = cy
     @test length(map) == 2
+    @test !isempty(map)
+    map = MOIU.IndexMap()
+    map[cx] = cy
+    @test !isempty(map)
+    return
+end
+
+function test_IndexMap_isempty_allocations()
+    map = MOIU.IndexMap()
+    map[MOI.VariableIndex(1)] = MOI.VariableIndex(2)
+    @test !isempty(map)
+    @test @allocated(isempty(map)) == 0
     return
 end
 
