@@ -44,10 +44,14 @@ function _write_function(
     func::MOI.ScalarAffineFunction,
     variable_names::Dict{MOI.VariableIndex,String};
     print_one::Bool = true,
+    slack::Union{Nothing,String} = nothing,
     kwargs...,
 )
     is_first_item = true
-    if !iszero(func.constant) || isempty(func.terms)
+    if slack !== nothing
+        print(io, "-1 ", slack)
+        is_first_item = false
+    elseif !iszero(func.constant) || isempty(func.terms)
         _print_shortest(io, func.constant)
         is_first_item = false
     end
@@ -74,11 +78,15 @@ function _write_function(
     func::MOI.ScalarQuadraticFunction,
     variable_names::Dict{MOI.VariableIndex,String};
     print_half::Bool = true,
+    slack::Union{Nothing,String} = nothing,
     kwargs...,
 )
     is_first_item = true
     needs_constant = isempty(func.affine_terms) && isempty(func.quadratic_terms)
-    if !iszero(func.constant) || needs_constant
+    if slack !== nothing
+        print(io, "-1 ", slack)
+        is_first_item = false
+    elseif !iszero(func.constant) || needs_constant
         _print_shortest(io, func.constant)
         is_first_item = false
     end
@@ -153,36 +161,98 @@ function _write_constraint_suffix(io::IO, set::MOI.EqualTo)
     return
 end
 
-function _write_constraint_suffix(io::IO, set::MOI.Interval)
-    print(io, " <= ")
-    _print_shortest(io, set.upper)
-    println(io)
+function _write_row(io, model, func, set, variable_names)
+    _write_function(io, model, func, variable_names; print_half = false)
+    _write_constraint_suffix(io, set)
     return
 end
-
-function _write_constraint_prefix(io::IO, set::MOI.Interval)
-    _print_shortest(io, set.lower)
-    print(io, " <= ")
-    return
-end
-
-_write_constraint_prefix(::IO, ::Any) = nothing
 
 function _write_constraint(
     io::IO,
     model::Model,
     index::MOI.ConstraintIndex,
-    variable_names::Dict{MOI.VariableIndex,String};
-    write_name::Bool = true,
+    variable_names::Dict{MOI.VariableIndex,String},
 )
+    print(io, MOI.get(model, MOI.ConstraintName(), index), ": ")
     func = MOI.get(model, MOI.ConstraintFunction(), index)
     set = MOI.get(model, MOI.ConstraintSet(), index)
-    if write_name
-        print(io, MOI.get(model, MOI.ConstraintName(), index), ": ")
+    _write_row(io, model, func, set, variable_names)
+    return
+end
+
+function _slack_names(model, options)
+    if options.generic_names
+        n = MOI.get(model, MOI.NumberOfVariables())
+        return ("C$i" for i in Iterators.countfrom(n + 1))
     end
-    _write_constraint_prefix(io, set)
-    _write_function(io, model, func, variable_names; print_half = false)
-    _write_constraint_suffix(io, set)
+    # Try s, s1, s2, ... . For short name limits, continue with another letter.
+    suffixes = Iterators.takewhile(
+        i -> iszero(i) || ndigits(i) < options.maximum_length,
+        Iterators.countfrom(0),
+    )
+    # LP names cannot start with e or E.
+    prefixes = "sabcdfghijklmnopqrtuvwxyzSABCDFGHIJKLMNOPQRTUVWXYZ_"
+    return (
+        iszero(i) ? string(c) : string(c, i) for c in prefixes for i in suffixes
+    )
+end
+
+function _write_constraint(
+    io::IO,
+    model::Model{T},
+    index::MOI.ConstraintIndex{F,MOI.Interval{T}},
+    variable_names,
+    slack_names,
+    slacks,
+) where {T,F}
+    set = MOI.get(model, MOI.ConstraintSet(), index)
+    format = get_options(model).interval_format
+    if format != INTERVAL_FORMAT_CHAINED &&
+       set.lower == -Inf &&
+       set.upper == Inf
+        return
+    end
+    print(io, MOI.get(model, MOI.ConstraintName(), index), ": ")
+    f = MOI.get(model, MOI.ConstraintFunction(), index)
+    if format == INTERVAL_FORMAT_CHAINED
+        _print_shortest(io, set.lower)
+        print(io, " <= ")
+        _write_row(io, model, f, MOI.LessThan(set.upper), variable_names)
+        return
+    end
+    # Taking a coefficient magnitude or moving a constant can overflow T.
+    if T <: Integer
+        f = convert(MOI.Utilities.similar_type(F, widen(signed(T))), f)
+    end
+    if format == INTERVAL_FORMAT_SLACK &&
+       set.lower != set.upper &&
+       set.lower != -Inf &&
+       set.upper != Inf
+        slack = popfirst!(slack_names)
+        while MOI.get(model, MOI.VariableIndex, slack) !== nothing
+            slack = popfirst!(slack_names)
+        end
+        push!(slacks, slack => set)
+        _write_function(io, model, f, variable_names; print_half = false, slack)
+        _write_constraint_suffix(io, MOI.EqualTo(-f.constant))
+        return
+    end
+    # LP rows have a numeric right-hand side. Move any constant there before
+    # writing the individual bounds.
+    if !iszero(f.constant)
+        f, set = MOI.Utilities.normalize_constant(f, set)
+    end
+    row_set = if set.lower == set.upper
+        MOI.EqualTo(set.lower)
+    elseif set.lower == -Inf
+        MOI.LessThan(set.upper)
+    elseif set.upper == Inf
+        MOI.GreaterThan(set.lower)
+    else
+        _write_row(io, model, f, MOI.GreaterThan(set.lower), variable_names)
+        MOI.LessThan(set.upper)
+    end
+    _write_row(io, model, f, row_set, variable_names)
     return
 end
 
@@ -254,14 +324,17 @@ function _write_semi(io::IO, model::Model{T}, variable_names) where {T}
     return
 end
 
-function _write_constraints(io, model::Model{T}, S, variable_names) where {T}
-    F = MOI.ScalarAffineFunction{T}
-    for index in MOI.get(model, MOI.ListOfConstraintIndices{F,S}())
-        _write_constraint(io, model, index, variable_names; write_name = true)
-    end
-    F = MOI.ScalarQuadraticFunction{T}
-    for index in MOI.get(model, MOI.ListOfConstraintIndices{F,S}())
-        _write_constraint(io, model, index, variable_names; write_name = true)
+function _write_constraints(
+    io,
+    model::Model{T},
+    S,
+    variable_names,
+    args...,
+) where {T}
+    for F in (MOI.ScalarAffineFunction{T}, MOI.ScalarQuadraticFunction{T})
+        for index in MOI.get(model, MOI.ListOfConstraintIndices{F,S}())
+            _write_constraint(io, model, index, variable_names, args...)
+        end
     end
     return
 end
@@ -366,6 +439,9 @@ end
     Base.write(io::IO, model::FileFormats.LP.Model)
 
 Write `model` to `io` in the LP file format.
+
+The `interval_format` option of [`FileFormats.LP.Model`](@ref) determines how
+affine and quadratic interval constraints are written.
 """
 function Base.write(io::IO, model::Model{T}) where {T}
     options = get_options(model)
@@ -386,7 +462,6 @@ function Base.write(io::IO, model::Model{T}) where {T}
         index => MOI.get(model, MOI.VariableName(), index) for
         index in MOI.get(model, MOI.ListOfVariableIndices())
     )
-    free_variables = Set(keys(variable_names))
     _write_sense(io, model)
     _write_objective(io, model, variable_names)
     println(io, "subject to")
@@ -396,8 +471,16 @@ function Base.write(io::IO, model::Model{T}) where {T}
     _write_indicator_constraints(io, model, MOI.GreaterThan{T}, variable_names)
     _write_constraints(io, model, MOI.EqualTo{T}, variable_names)
     _write_indicator_constraints(io, model, MOI.EqualTo{T}, variable_names)
-    _write_constraints(io, model, MOI.Interval{T}, variable_names)
-    _write_indicator_constraints(io, model, MOI.Interval{T}, variable_names)
+    slack_names = Iterators.Stateful(_slack_names(model, options))
+    slacks = Pair{String,MOI.Interval{T}}[]
+    _write_constraints(
+        io,
+        model,
+        MOI.Interval{T},
+        variable_names,
+        slack_names,
+        slacks,
+    )
     println(io, "Bounds")
     CI = MOI.ConstraintIndex{MOI.VariableIndex,MOI.ZeroOne}
     for x in MOI.get(model, MOI.ListOfVariableIndices())
@@ -424,6 +507,11 @@ function Base.write(io::IO, model::Model{T}) where {T}
             _print_shortest(io, ub)
         end
         println(io)
+    end
+    for (name, set) in slacks
+        _print_shortest(io, set.lower)
+        print(io, " <= ", name)
+        _write_constraint_suffix(io, MOI.LessThan(set.upper))
     end
     _write_general(io, model, variable_names)
     _write_binary(io, model, variable_names)

@@ -1213,8 +1213,32 @@ function _is_empty_constraint(state::_LexerState)
            _next_token_is(state, _TOKEN_EQUAL_TO)
 end
 
+# Earlier MOI writers put both bounds on the same line in Subject To.
+# A second inequality distinguishes these rows from a constant row like 0 <= 1.
+function _is_legacy_interval(state::_LexerState)
+    i = _next_token_is(state, _TOKEN_SUBTRACTION) ? 2 : 1
+    if !_next_token_is(state, _TOKEN_LESS_THAN, i + 1)
+        return false
+    end
+    t = peek(state, _Token, i)::_Token
+    if t.kind != _TOKEN_NUMBER && !_compare_case_insenstive(t, "inf")
+        return false
+    end
+    i += 2
+    while (t = peek(state, _Token, i)) !== nothing
+        if t.kind == _TOKEN_LESS_THAN
+            return true
+        elseif t.kind in (_TOKEN_NEWLINE, _TOKEN_COLON)
+            break
+        end
+        i += 1
+    end
+    return false
+end
+
 # <constraint> :==
 #     <name> [<expression>] <set-suffix>
+#   | <name> <number> "<=" <expression> "<=" <number> (legacy)
 #   | <name> <constraint-sos>
 #   | <name> <constraint-indicator>
 function _parse_constraint(state::_LexerState, cache::_ReadCache{T}) where {T}
@@ -1224,6 +1248,12 @@ function _parse_constraint(state::_LexerState, cache::_ReadCache{T}) where {T}
         _parse_constraint_sos(state, cache)
     elseif _is_indicator_constraint(state)
         _parse_constraint_indicator(state, cache)
+    elseif _is_legacy_interval(state)
+        lower = _parse_number(state, cache)
+        _ = read(state, _Token, _TOKEN_LESS_THAN)
+        f = _parse_expression(state, cache)
+        set = _parse_set_suffix(state, cache)::MOI.LessThan{T}
+        MOI.add_constraint(cache.model, f, MOI.Interval(lower, set.upper))
     elseif _is_empty_constraint(state)
         set = _parse_set_suffix(state, cache)::MOI.AbstractScalarSet
         MOI.add_constraint(cache.model, zero(MOI.ScalarAffineFunction{T}), set)

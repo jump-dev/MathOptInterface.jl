@@ -60,12 +60,13 @@ function test_comprehensive_write()
           "c5: 1.1 x <= 5.1\n" *
           "c6: -1.4 + 1.3 x >= -0.1\n" *
           "c7: 1.6 + 1.5 a = 0.2\n" *
-          "c8: 0.3 <= 1.8 + 1.7 a <= 0.4\n" *
+          "c8: -1 s + 1.7 a = -1.8\n" *
           "Bounds\n" *
           "a free\n" *
           "-1 <= x <= 2\n" *
           "y = 3\n" *
           "4 <= z <= 5\n" *
+          "0.3 <= s <= 0.4\n" *
           "General\n" *
           "y\n" *
           "Binary\n" *
@@ -390,10 +391,11 @@ function test_quadratic_constraint_complicated()
           "minimize\n" *
           "obj: 0\n" *
           "subject to\n" *
-          "c: -1.1 <= 1.3 + 1.1 x + 1.2 y + [ -1.1 x ^ 2 + 1.5 x * y ] <= 1.4\n" *
+          "c: -1 s + 1.1 x + 1.2 y + [ -1.1 x ^ 2 + 1.5 x * y ] = -1.3\n" *
           "Bounds\n" *
           "x free\n" *
           "y free\n" *
+          "-1.1 <= s <= 1.4\n" *
           "End\n"
     return
 end
@@ -720,18 +722,132 @@ function test_infinite_interval()
     MOI.add_constraint(model, 1.0 * x, MOI.Interval(-Inf, 1.0))
     MOI.add_constraint(model, 1.0 * x, MOI.Interval(2.0, Inf))
     MOI.add_constraint(model, 1.0 * x, MOI.Interval(3.0, 4.0))
+    MOI.add_constraint(model, 1.0 * x, MOI.Interval(5.0, 5.0))
     @test sprint(write, model) ==
           "minimize\n" *
           "obj: 0\n" *
           "subject to\n" *
-          "c1: -inf <= 1 x1 <= inf\n" *
-          "c2: -inf <= 1 x1 <= 1\n" *
-          "c3: 2 <= 1 x1 <= inf\n" *
-          "c4: 3 <= 1 x1 <= 4\n" *
+          "c2: 1 x1 <= 1\n" *
+          "c3: 1 x1 >= 2\n" *
+          "c4: -1 s + 1 x1 = 0\n" *
+          "c5: 1 x1 = 5\n" *
           "Bounds\n" *
           "x1 free\n" *
+          "3 <= s <= 4\n" *
           "End\n"
 
+    return
+end
+
+function test_split_interval_round_trip()
+    model = LP.Model(; interval_format = LP.INTERVAL_FORMAT_SPLIT)
+    x, y = MOI.add_variables(model, 2)
+    MOI.add_constraint(model, 1.0 + 3.0 * x + 4.0 * y, MOI.Interval(3.0, 11.0))
+    round_trip = LP.Model()
+    read!(IOBuffer(sprint(write, model)), round_trip)
+    x, y = MOI.get(round_trip, MOI.ListOfVariableIndices())
+    f = 3.0 * x + 4.0 * y
+    for set in (MOI.GreaterThan(2.0), MOI.LessThan(10.0))
+        attr = MOI.ListOfConstraintIndices{typeof(f),typeof(set)}()
+        ci = only(MOI.get(round_trip, attr))
+        @test MOI.get(round_trip, MOI.ConstraintFunction(), ci) ≈ f
+        @test MOI.get(round_trip, MOI.ConstraintSet(), ci) == set
+    end
+    return
+end
+
+function test_chained_interval_round_trip()
+    model = LP.Model(; interval_format = LP.INTERVAL_FORMAT_CHAINED)
+    x = MOI.add_variable(model)
+    f = 2.0 * x * x + 1.0
+    set = MOI.Interval(-2.0, 3.0)
+    ci = MOI.add_constraint(model, f, set)
+    MOI.set(model, MOI.ConstraintName(), ci, "q")
+    written = sprint(write, model)
+    @test occursin("q: -2 <= 1 + [ 2 x1 ^ 2 ] <= 3", written)
+    target = LP.Model()
+    read!(IOBuffer(written), target)
+    ci = MOI.get(target, MOI.ConstraintIndex, "q")
+    @test MOI.get(target, MOI.ConstraintFunction(), ci) ≈ f
+    @test MOI.get(target, MOI.ConstraintSet(), ci) == set
+    return
+end
+
+function test_slack_interval_round_trip()
+    for (generic_names, maximum_length, names) in [
+        (false, 255, ["s", "s1", "s2"]),
+        (false, 1, ["s", "a", "b"]),
+        (true, 255, ["C1", "C2", "C3"]),
+    ]
+        model = MOI.FileFormats.Model(;
+            format = MOI.FileFormats.FORMAT_LP,
+            maximum_length,
+            generic_names,
+            interval_format = LP.INTERVAL_FORMAT_SLACK,
+        )
+        x = MOI.add_variable(model)
+        MOI.set(model, MOI.VariableName(), x, "s")
+        MOI.add_constraint(model, 3.0 * x + 1.0, MOI.Interval(-5.0, -2.0))
+        MOI.add_constraint(model, 2.0 * x * x, MOI.Interval(3.0, 7.0))
+        target = LP.Model(; maximum_length)
+        written = sprint(write, model)
+        @test sprint(write, model) == written
+        @test MOI.get(model, MOI.NumberOfVariables()) == 1
+        read!(IOBuffer(written), target)
+        @test MOI.get(target, MOI.NumberOfVariables()) == 3
+        x, s, t = [MOI.get(target, MOI.VariableIndex, n) for n in names]
+        @test MOI.Utilities.get_bounds(target, Float64, s) == (-5.0, -2.0)
+        @test MOI.Utilities.get_bounds(target, Float64, t) == (3.0, 7.0)
+        for (f, rhs) in [(3.0 * x - s, -1.0), (2.0 * x * x - t, 0.0)]
+            attr = MOI.ListOfConstraintIndices{typeof(f),MOI.EqualTo{Float64}}()
+            ci = only(MOI.get(target, attr))
+            @test MOI.get(target, MOI.ConstraintFunction(), ci) ≈ f
+            @test MOI.get(target, MOI.ConstraintSet(), ci) == MOI.EqualTo(rhs)
+        end
+    end
+    return
+end
+
+function test_integer_interval_constant()
+    for (format, rows) in [
+        (LP.INTERVAL_FORMAT_SLACK, ["-1 s + 3 x = 128"]),
+        (LP.INTERVAL_FORMAT_SPLIT, ["3 x >= 129", "3 x <= 135"]),
+    ]
+        model = LP.Model(; coefficient_type = Int8, interval_format = format)
+        x = MOI.add_variable(model)
+        MOI.set(model, MOI.VariableName(), x, "x")
+        f = Int8(3) * x + typemin(Int8)
+        MOI.add_constraint(model, f, MOI.Interval(Int8(1), Int8(7)))
+        written = sprint(write, model)
+        for row in rows
+            @test occursin(row, written)
+        end
+    end
+    return
+end
+
+function test_read_legacy_interval()
+    model = LP.Model()
+    read!(IOBuffer("""
+                   min
+                   st
+                   a: 2 <= 3 x + 4 y <= 10
+                   b: -inf <= [ 2 x * y ] <= inf
+                   c: 0 <= 3
+                   d: x <= 4
+                   end
+                   """), model)
+    x, y = MOI.get(model, MOI.ListOfVariableIndices())
+    for (name, f, set) in [
+        ("a", 3.0 * x + 4.0 * y, MOI.Interval(2.0, 10.0)),
+        ("b", 2.0 * x * y, MOI.Interval(-Inf, Inf)),
+        ("c", zero(MOI.ScalarAffineFunction{Float64}), MOI.LessThan(3.0)),
+        ("d", 1.0 * x, MOI.LessThan(4.0)),
+    ]
+        ci = MOI.get(model, MOI.ConstraintIndex, name)
+        @test MOI.get(model, MOI.ConstraintFunction(), ci) ≈ f
+        @test MOI.get(model, MOI.ConstraintSet(), ci) == set
+    end
     return
 end
 
