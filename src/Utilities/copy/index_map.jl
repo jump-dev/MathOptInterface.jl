@@ -109,6 +109,8 @@ end
 
 Base.length(map::IndexMap) = length(map.var_map) + length(map.con_map)
 
+Base.isempty(map::IndexMap) = isempty(map.var_map) && isempty(map.con_map)
+
 function Base.iterate(map::IndexMap, args...)
     return iterate(Base.Iterators.flatten((map.var_map, map.con_map)), args...)
 end
