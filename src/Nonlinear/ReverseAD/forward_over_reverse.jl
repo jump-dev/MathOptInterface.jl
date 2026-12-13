@@ -7,13 +7,70 @@
 const TAG = :ReverseAD
 
 """
-    const MAX_CHUNK::Int = 10
+    const CHUNK_SIZES::NTuple{6,Int} = (1, 2, 4, 8, 12, 16)
 
-An upper bound on the chunk size for forward-over-reverse. Increasing this could
-improve performance at the cost of extra memory allocation. It has been 10 for a
-long time, and nobody seems to have complained.
+The chunk sizes for which the forward-over-reverse Hessian code is compiled. A
+chunk size is the `N` of `ForwardDiff.Partials{N,Float64}`.
+
+Each pass over the expression tree computes up to `MAX_CHUNK` Hessian-vector
+products at once. When a pass has fewer products, it is padded with zero seeds
+up to the next size in `CHUNK_SIZES`.
+
+The operations on `ForwardDiff.Partials` are elementwise, so LLVM vectorizes
+them with SIMD registers. An `xmm` register holds 2 `Float64` (128 bits), a
+`ymm` register holds 4 (256 bits, AVX2), and a `zmm` register holds 8 (512
+bits, AVX-512). An instruction on a partially used register costs as much as an
+instruction on a full one. This is why the sizes from 4 upwards are multiples of
+4, the width of AVX2, rather than powers of 2.
+
+| `N` | AVX2      | AVX-512             |
+|:----|:----------|:--------------------|
+| 1   | scalar    | scalar              |
+| 2   | 1 `xmm`   | 1 `xmm`             |
+| 4   | 1 `ymm`   | 1 `ymm`             |
+| 8   | 2 `ymm`   | 1 `zmm`             |
+| 12  | 3 `ymm`   | 1 `zmm` + 1 `ymm`   |
+| 16  | 4 `ymm`   | 2 `zmm`             |
+
+For example, `N = 10` needs 2 `ymm` and 1 `xmm` on AVX2. That is as many
+instructions as `N = 12`. Note that LLVM may prefer 256-bit vectors even on CPUs
+with AVX-512.
+
+The sizes 1 and 2 keep the storage small for functions with very few colors,
+such as separable functions whose Hessian is diagonal. Padding them to 4 would
+slow down large expressions, because their storage would no longer fit in cache.
+
+The list is kept short because the first Hessian evaluation compiles the code
+for every size in it. Each extra size adds compilation latency.
 """
-const MAX_CHUNK = 10
+const CHUNK_SIZES = (1, 2, 4, 8, 12, 16)
+
+"""
+    const MAX_CHUNK::Int = last(CHUNK_SIZES)
+
+An upper bound on the chunk size for forward-over-reverse.
+
+The cost of a pass is dominated by the walk over the expression tree, which does
+not depend on the chunk size, so fewer, wider passes are faster. Increasing this
+could improve performance at the cost of extra memory allocation and of
+compilation latency.
+"""
+const MAX_CHUNK = last(CHUNK_SIZES)
+
+"""
+    _chunk_size(n::Int)::Int
+
+Return the smallest size in `CHUNK_SIZES` that is at least `n`, or
+`MAX_CHUNK` if `n > MAX_CHUNK`.
+"""
+function _chunk_size(n::Int)
+    for c in CHUNK_SIZES
+        if n <= c
+            return c
+        end
+    end
+    return MAX_CHUNK
+end
 
 """
     _eval_hessian(
@@ -42,20 +99,18 @@ function _eval_hessian(
         @assert length(ex.hess_I) == 0
         return 0
     end
-    chunk = min(size(ex.seed_matrix, 2), d.max_chunk)
     Coloring.prepare_seed_matrix!(ex.seed_matrix, ex.rinfo)
     # Compute hessian-vector products
     num_products = size(ex.seed_matrix, 2) # number of hessian-vector products
-    num_chunks = div(num_products, chunk)
     @assert size(ex.seed_matrix, 1) == length(ex.rinfo.local_indices)
-    for offset in 1:chunk:(chunk*num_chunks)
-        _eval_hessian_chunk(d, ex, offset, chunk, chunk)
-    end
-    # leftover chunk
-    remaining = num_products - chunk * num_chunks
-    if remaining > 0
-        offset = chunk * num_chunks + 1
-        _eval_hessian_chunk(d, ex, offset, remaining, chunk)
+    offset = 1
+    while offset <= num_products
+        # `d.max_chunk` is in `CHUNK_SIZES`, so `_chunk_size(chunk)` is at most
+        # `d.max_chunk` and fits in the storage. The last pass is padded only up
+        # to the next size in `CHUNK_SIZES`, not up to `d.max_chunk`.
+        chunk = min(num_products - offset + 1, d.max_chunk)
+        _eval_hessian_chunk(d, ex, offset, chunk, _chunk_size(chunk))
+        offset += chunk
     end
     want, got = nzcount + length(ex.hess_I), length(H)
     if want > got
@@ -90,7 +145,8 @@ function _eval_hessian_chunk(
         @inbounds idx = ex.rinfo.local_indices[r]
         # load up ex.seed_matrix[r,k,k+1,...,k+remaining-1] into input_ϵ
         for s in 1:chunk
-            # If `chunk < chunk_size`, leaves junk in the unused components
+            # If `chunk < chunk_size`, the unused (padding) components keep
+            # their zero seed. Their results are never read.
             d.input_ϵ[(idx-1)*chunk_size+s] = ex.seed_matrix[r, offset+s-1]
             # Ensure the output is clear in preparation for the chunk
             d.output_ϵ[(idx-1)*chunk_size+s] = 0.0
@@ -112,11 +168,12 @@ end
 
 # A wrapper function to avoid dynamic dispatch.
 function _generate_hessian_slice_inner()
-    exprs = map(1:MAX_CHUNK) do id
+    ids = collect(CHUNK_SIZES)
+    exprs = map(ids) do id
         T = ForwardDiff.Partials{id,Float64}
         return :(return _hessian_slice_inner(d, ex, $T))
     end
-    return MOI.Nonlinear._create_binary_switch(1:MAX_CHUNK, exprs)
+    return MOI.Nonlinear._create_binary_switch(ids, exprs)
 end
 
 @eval function _hessian_slice_inner(d, ex, id::Int)
