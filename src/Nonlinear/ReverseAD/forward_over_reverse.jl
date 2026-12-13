@@ -277,8 +277,14 @@ function _forward_eval_ϵ(
                 @inbounds ix = children_arr[c_idx]
                 @inbounds partial = ex.partials_storage[ix]
                 @inbounds storage_val = storage_ϵ[ix]
-                # TODO: This "if" statement can take 8% of the hessian
-                # evaluation time. Find a more efficient way.
+                # Skip a child whose partial is not finite but whose ϵ is
+                # zero, because `0 * Inf` would give `NaN` (for example, the
+                # derivative of `x^p` at `x = 0`). This check is needed,
+                # because without it some models get `NaN` or wrong Hessians.
+                # Its cost is not measurable, because `isfinite(partial)` is
+                # almost always true, so the comparison of `storage_val`
+                # rarely runs. `_reverse_eval_ϵ` has the same check for the
+                # reverse pass, so keep the two in sync.
                 if !isfinite(partial) && storage_val == zero_ϵ
                     continue
                 end
