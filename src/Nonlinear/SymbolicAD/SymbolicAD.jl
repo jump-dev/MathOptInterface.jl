@@ -1450,6 +1450,9 @@ function MOI.eval_constraint(model::Evaluator, g, x)
 end
 
 function MOI.jacobian_structure(model::Evaluator)
+    if isempty(model.constraints)
+        return Tuple{Int,Int}[]
+    end
     d = last(model.constraints)
     J = Vector{Tuple{Int,Int}}(undef, d.jac_offset + length(d.x))
     for i in eachindex(model.constraints)
