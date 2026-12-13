@@ -458,12 +458,9 @@ function _reverse_eval_ϵ(
         if !isfinite(ex.partials_storage[k]) && iszero(parent_value)
             reverse_storage_ϵ[k] = zero(ForwardDiff.Partials{N,T})
         else
-            reverse_storage_ϵ[k] = ForwardDiff._mul_partials(
-                partials_storage_ϵ[k],
-                reverse_storage_ϵ[node.parent],
-                parent_value,
-                ex.partials_storage[k],
-            )
+            reverse_storage_ϵ[k] =
+                partials_storage_ϵ[k] * parent_value +
+                reverse_storage_ϵ[node.parent] * ex.partials_storage[k]
         end
         if node.type == Nonlinear.NODE_VARIABLE
             @inbounds output_ϵ[node.index] += reverse_storage_ϵ[k]
