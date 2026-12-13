@@ -480,6 +480,22 @@ PrecompileTools.@setup_workload begin
         set(model, ObjectiveSense(), MAX_SENSE)
         set(model, ObjectiveFunction{typeof(f)}(), f)
         optimize!(model)
+        # Nonlinear Hessians. Each function has a dense Hessian, so it needs
+        # as many colors as it has variables. The sizes 1, 2, 3, 5, 9 and 16
+        # compile the code for every size in `ReverseAD.CHUNK_SIZES`.
+        nl_model = Nonlinear.Model()
+        nl_x = VariableIndex.(1:16)
+        for n in (1, 2, 3, 5, 9)
+            sum_x = Expr(:call, :+, nl_x[1:n]...)
+            Nonlinear.add_constraint(nl_model, :($sum_x^2), LessThan(1.0))
+        end
+        sum_x = Expr(:call, :+, nl_x...)
+        Nonlinear.set_objective(nl_model, :(sin($sum_x) * $sum_x^2))
+        evaluator =
+            Nonlinear.Evaluator(nl_model, Nonlinear.SparseReverseMode(), nl_x)
+        initialize(evaluator, [:Grad, :Jac, :Hess])
+        H = zeros(length(hessian_lagrangian_structure(evaluator)))
+        eval_hessian_lagrangian(evaluator, H, fill(0.5, 16), 1.0, ones(5))
     end
 end
 
