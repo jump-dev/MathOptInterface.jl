@@ -17,28 +17,33 @@ products at once. When a pass has fewer products, it is padded with zero seeds
 up to the next size in `CHUNK_SIZES`.
 
 The operations on `ForwardDiff.Partials` are elementwise, so LLVM vectorizes
-them with SIMD registers. An `xmm` register holds 2 `Float64` (128 bits), a
-`ymm` register holds 4 (256 bits, AVX2), and a `zmm` register holds 8 (512
-bits, AVX-512). An instruction on a partially used register costs as much as an
-instruction on a full one. This is why the sizes from 4 upwards are multiples of
-4, the width of AVX2, rather than powers of 2.
+them with SIMD registers. An instruction on a partially used register costs as
+much as an instruction on a full one, so the sizes are chosen to fill whole
+registers.
 
-| `N` | AVX2      | AVX-512             |
-|:----|:----------|:--------------------|
-| 1   | scalar    | scalar              |
-| 2   | 1 `xmm`   | 1 `xmm`             |
-| 4   | 1 `ymm`   | 1 `ymm`             |
-| 8   | 2 `ymm`   | 1 `zmm`             |
-| 12  | 3 `ymm`   | 1 `zmm` + 1 `ymm`   |
-| 16  | 4 `ymm`   | 2 `zmm`             |
+The sizes are tuned for AVX2, which almost every x86-64 CPU since 2013
+supports. An AVX2 `ymm` register holds 4 `Float64` (256 bits), so the sizes
+from 4 upwards are multiples of 4 rather than powers of 2. For example, `N = 10`
+needs 2 `ymm` and 1 `xmm`, which is as many instructions as `N = 12`.
 
-For example, `N = 10` needs 2 `ymm` and 1 `xmm` on AVX2. That is as many
-instructions as `N = 12`. Note that LLVM may prefer 256-bit vectors even on CPUs
-with AVX-512.
+Multiples of 4 also fill whole registers on other CPUs. An `xmm` register holds
+2 `Float64` (128 bits) and an AVX-512 `zmm` register holds 8 (512 bits). On
+64-bit ARM CPUs, such as the Apple M series, the NEON (Advanced SIMD) registers
+hold 2 `Float64` (128 bits), like `xmm`. Note that LLVM may prefer 256-bit
+vectors even on CPUs with AVX-512.
 
-The sizes 1 and 2 keep the storage small for functions with very few colors,
-such as separable functions whose Hessian is diagonal. Padding them to 4 would
-slow down large expressions, because their storage would no longer fit in cache.
+| `N` | AVX2    | AVX-512           | ARM (NEON)  |
+|:----|:--------|:------------------|:------------|
+| 1   | scalar  | scalar            | scalar      |
+| 2   | 1 `xmm` | 1 `xmm`           | 1 register  |
+| 4   | 1 `ymm` | 1 `ymm`           | 2 registers |
+| 8   | 2 `ymm` | 1 `zmm`           | 4 registers |
+| 12  | 3 `ymm` | 1 `zmm` + 1 `ymm` | 6 registers |
+| 16  | 4 `ymm` | 2 `zmm`           | 8 registers |
+
+The size 1 avoids padding for functions with a single color, such as separable
+functions whose Hessian is diagonal. The size 2 is kept for CPUs with 128-bit
+registers, such as ARM CPUs, where it fills exactly one register.
 
 The list is kept short because the first Hessian evaluation compiles the code
 for every size in it. Each extra size adds compilation latency.
@@ -48,12 +53,14 @@ const CHUNK_SIZES = (1, 2, 4, 8, 12, 16)
 """
     const MAX_CHUNK::Int = last(CHUNK_SIZES)
 
-An upper bound on the chunk size for forward-over-reverse.
+The largest chunk size. A function with more colors than `MAX_CHUNK` needs
+several passes over its expression tree.
 
-The cost of a pass is dominated by the walk over the expression tree, which does
-not depend on the chunk size, so fewer, wider passes are faster. Increasing this
-could improve performance at the cost of extra memory allocation and of
-compilation latency.
+Each pass reads the whole expression tree, whatever the chunk size, so fewer,
+wider passes are faster. But the storage per node grows with the chunk size, so
+beyond 16 the extra memory traffic cancels out the passes that are saved. A
+larger `MAX_CHUNK` would also increase the memory allocated by the evaluator and
+the compilation latency.
 """
 const MAX_CHUNK = last(CHUNK_SIZES)
 
