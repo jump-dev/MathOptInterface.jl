@@ -1390,11 +1390,70 @@ function test_generate_hessian_slice_inner()
     # elsewhere.
     MOI.Nonlinear.ReverseAD._generate_hessian_slice_inner()
     d = ex = nothing  # These arguments are untyped and not needed for this test
-    for id in [0, MOI.Nonlinear.ReverseAD.MAX_CHUNK + 1]
+    for id in [0, 3, 5, 10, MOI.Nonlinear.ReverseAD.MAX_CHUNK + 1]
         @test_throws(
             ErrorException("Invalid chunk size: $id"),
             MOI.Nonlinear.ReverseAD._hessian_slice_inner(d, ex, id),
         )
+    end
+    return
+end
+
+function test_chunk_size()
+    chunk_size = MOI.Nonlinear.ReverseAD._chunk_size
+    MAX_CHUNK = MOI.Nonlinear.ReverseAD.MAX_CHUNK
+    @test MAX_CHUNK == last(MOI.Nonlinear.ReverseAD.CHUNK_SIZES)
+    for n in 1:(2*MAX_CHUNK)
+        c = chunk_size(n)
+        @test c in MOI.Nonlinear.ReverseAD.CHUNK_SIZES
+        @test c >= min(n, MAX_CHUNK)
+    end
+    @test chunk_size(1) == 1
+    @test chunk_size(2) == 2
+    @test chunk_size(3) == 4
+    @test chunk_size(4) == 4
+    @test chunk_size(5) == 8
+    @test chunk_size(10) == 12
+    @test chunk_size(16) == 16
+    @test chunk_size(17) == MAX_CHUNK
+    return
+end
+
+function test_hessian_padded_chunks()
+    # The objective has a dense Hessian, so it needs `n` colors. The values of
+    # `n` cover a single padded pass, exact passes, and a padded last pass.
+    for n in [1, 2, 3, 4, 5, 10, 16, 17, 18, 21, 33]
+        x = MOI.VariableIndex.(1:n)
+        model = Nonlinear.Model()
+        sum_x = Expr(:call, :+, 0.0, x...)
+        sum_x3 = Expr(:call, :+, 0.0, [:($xi^3) for xi in x]...)
+        Nonlinear.set_objective(model, :($sum_x^2 + $sum_x3))
+        m = min(n, 3)
+        sum_y = Expr(:call, :+, 0.0, x[1:m]...)
+        Nonlinear.add_constraint(model, :($sum_y^2), MOI.LessThan(1.0))
+        evaluator = Nonlinear.Evaluator(model, Nonlinear.SparseReverseMode(), x)
+        MOI.initialize(evaluator, [:Hess])
+        objective = something(evaluator.backend.objective)
+        @test size(objective.seed_matrix, 2) == n
+        @test evaluator.backend.max_chunk ==
+              MOI.Nonlinear.ReverseAD._chunk_size(n)
+        val = [0.1 * i for i in 1:n]
+        σ, μ = 1.5, [2.5]
+        structure = MOI.hessian_lagrangian_structure(evaluator)
+        H = fill(NaN, length(structure))
+        MOI.eval_hessian_lagrangian(evaluator, H, val, σ, μ)
+        dense = zeros(n, n)
+        for ((i, j), h) in zip(structure, H)
+            dense[max(i, j), min(i, j)] += h
+        end
+        expected = zeros(n, n)
+        for i in 1:n, j in 1:i
+            expected[i, j] = σ * (2.0 + (i == j ? 6.0 * val[i] : 0.0))
+            if i <= m
+                expected[i, j] += 2.0 * μ[1]
+            end
+        end
+        @test dense ≈ expected
     end
     return
 end

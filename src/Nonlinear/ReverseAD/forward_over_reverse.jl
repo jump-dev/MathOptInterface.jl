@@ -7,13 +7,77 @@
 const TAG = :ReverseAD
 
 """
-    const MAX_CHUNK::Int = 10
+    const CHUNK_SIZES::NTuple{6,Int} = (1, 2, 4, 8, 12, 16)
 
-An upper bound on the chunk size for forward-over-reverse. Increasing this could
-improve performance at the cost of extra memory allocation. It has been 10 for a
-long time, and nobody seems to have complained.
+The chunk sizes for which the forward-over-reverse Hessian code is compiled. A
+chunk size is the `N` of `ForwardDiff.Partials{N,Float64}`.
+
+Each pass over the expression tree computes up to `MAX_CHUNK` Hessian-vector
+products at once. When a pass has fewer products, it is padded with zero seeds
+up to the next size in `CHUNK_SIZES`.
+
+The operations on `ForwardDiff.Partials` are elementwise, so LLVM vectorizes
+them with SIMD registers. An instruction on a partially used register costs as
+much as an instruction on a full one, so the sizes are chosen to fill whole
+registers.
+
+The sizes are tuned for AVX2, which almost every x86-64 CPU since 2013
+supports. An AVX2 `ymm` register holds 4 `Float64` (256 bits), so the sizes
+from 4 upwards are multiples of 4 rather than powers of 2. For example, `N = 10`
+needs 2 `ymm` and 1 `xmm`, which is as many instructions as `N = 12`.
+
+Multiples of 4 also fill whole registers on other CPUs. An `xmm` register holds
+2 `Float64` (128 bits) and an AVX-512 `zmm` register holds 8 (512 bits). On
+64-bit ARM CPUs, such as the Apple M series, the NEON (Advanced SIMD) registers
+hold 2 `Float64` (128 bits), like `xmm`. Note that LLVM may prefer 256-bit
+vectors even on CPUs with AVX-512.
+
+| `N` | AVX2    | AVX-512           | ARM (NEON)  |
+|:----|:--------|:------------------|:------------|
+| 1   | scalar  | scalar            | scalar      |
+| 2   | 1 `xmm` | 1 `xmm`           | 1 register  |
+| 4   | 1 `ymm` | 1 `ymm`           | 2 registers |
+| 8   | 2 `ymm` | 1 `zmm`           | 4 registers |
+| 12  | 3 `ymm` | 1 `zmm` + 1 `ymm` | 6 registers |
+| 16  | 4 `ymm` | 2 `zmm`           | 8 registers |
+
+The size 1 avoids padding for functions with a single color, such as separable
+functions whose Hessian is diagonal. The size 2 is kept for CPUs with 128-bit
+registers, such as ARM CPUs, where it fills exactly one register.
+
+The list is kept short because the first Hessian evaluation compiles the code
+for every size in it. Each extra size adds compilation latency.
 """
-const MAX_CHUNK = 10
+const CHUNK_SIZES = (1, 2, 4, 8, 12, 16)
+
+"""
+    const MAX_CHUNK::Int = last(CHUNK_SIZES)
+
+The largest chunk size. A function with more colors than `MAX_CHUNK` needs
+several passes over its expression tree.
+
+Each pass reads the whole expression tree, whatever the chunk size, so fewer,
+wider passes are faster. But the storage per node grows with the chunk size, so
+beyond 16 the extra memory traffic cancels out the passes that are saved. A
+larger `MAX_CHUNK` would also increase the memory allocated by the evaluator and
+the compilation latency.
+"""
+const MAX_CHUNK = last(CHUNK_SIZES)
+
+"""
+    _chunk_size(n::Int)::Int
+
+Return the smallest size in `CHUNK_SIZES` that is at least `n`, or
+`MAX_CHUNK` if `n > MAX_CHUNK`.
+"""
+function _chunk_size(n::Int)
+    for c in CHUNK_SIZES
+        if n <= c
+            return c
+        end
+    end
+    return MAX_CHUNK
+end
 
 """
     _eval_hessian(
@@ -42,20 +106,18 @@ function _eval_hessian(
         @assert length(ex.hess_I) == 0
         return 0
     end
-    chunk = min(size(ex.seed_matrix, 2), d.max_chunk)
     Coloring.prepare_seed_matrix!(ex.seed_matrix, ex.rinfo)
     # Compute hessian-vector products
     num_products = size(ex.seed_matrix, 2) # number of hessian-vector products
-    num_chunks = div(num_products, chunk)
     @assert size(ex.seed_matrix, 1) == length(ex.rinfo.local_indices)
-    for offset in 1:chunk:(chunk*num_chunks)
-        _eval_hessian_chunk(d, ex, offset, chunk, chunk)
-    end
-    # leftover chunk
-    remaining = num_products - chunk * num_chunks
-    if remaining > 0
-        offset = chunk * num_chunks + 1
-        _eval_hessian_chunk(d, ex, offset, remaining, chunk)
+    offset = 1
+    while offset <= num_products
+        # `d.max_chunk` is in `CHUNK_SIZES`, so `_chunk_size(chunk)` is at most
+        # `d.max_chunk` and fits in the storage. The last pass is padded only up
+        # to the next size in `CHUNK_SIZES`, not up to `d.max_chunk`.
+        chunk = min(num_products - offset + 1, d.max_chunk)
+        _eval_hessian_chunk(d, ex, offset, chunk, _chunk_size(chunk))
+        offset += chunk
     end
     want, got = nzcount + length(ex.hess_I), length(H)
     if want > got
@@ -90,7 +152,8 @@ function _eval_hessian_chunk(
         @inbounds idx = ex.rinfo.local_indices[r]
         # load up ex.seed_matrix[r,k,k+1,...,k+remaining-1] into input_ϵ
         for s in 1:chunk
-            # If `chunk < chunk_size`, leaves junk in the unused components
+            # If `chunk < chunk_size`, the unused (padding) components keep
+            # their zero seed. Their results are never read.
             d.input_ϵ[(idx-1)*chunk_size+s] = ex.seed_matrix[r, offset+s-1]
             # Ensure the output is clear in preparation for the chunk
             d.output_ϵ[(idx-1)*chunk_size+s] = 0.0
@@ -112,11 +175,12 @@ end
 
 # A wrapper function to avoid dynamic dispatch.
 function _generate_hessian_slice_inner()
-    exprs = map(1:MAX_CHUNK) do id
+    ids = collect(CHUNK_SIZES)
+    exprs = map(ids) do id
         T = ForwardDiff.Partials{id,Float64}
         return :(return _hessian_slice_inner(d, ex, $T))
     end
-    return MOI.Nonlinear._create_binary_switch(1:MAX_CHUNK, exprs)
+    return MOI.Nonlinear._create_binary_switch(ids, exprs)
 end
 
 @eval function _hessian_slice_inner(d, ex, id::Int)
@@ -220,8 +284,14 @@ function _forward_eval_ϵ(
                 @inbounds ix = children_arr[c_idx]
                 @inbounds partial = ex.partials_storage[ix]
                 @inbounds storage_val = storage_ϵ[ix]
-                # TODO: This "if" statement can take 8% of the hessian
-                # evaluation time. Find a more efficient way.
+                # Skip a child whose partial is not finite but whose ϵ is
+                # zero, because `0 * Inf` would give `NaN` (for example, the
+                # derivative of `x^p` at `x = 0`). This check is needed,
+                # because without it some models get `NaN` or wrong Hessians.
+                # Its cost is not measurable, because `isfinite(partial)` is
+                # almost always true, so the comparison of `storage_val`
+                # rarely runs. `_reverse_eval_ϵ` has the same check for the
+                # reverse pass, so keep the two in sync.
                 if !isfinite(partial) && storage_val == zero_ϵ
                     continue
                 end
@@ -401,12 +471,9 @@ function _reverse_eval_ϵ(
         if !isfinite(ex.partials_storage[k]) && iszero(parent_value)
             reverse_storage_ϵ[k] = zero(ForwardDiff.Partials{N,T})
         else
-            reverse_storage_ϵ[k] = ForwardDiff._mul_partials(
-                partials_storage_ϵ[k],
-                reverse_storage_ϵ[node.parent],
-                parent_value,
-                ex.partials_storage[k],
-            )
+            reverse_storage_ϵ[k] =
+                partials_storage_ϵ[k] * parent_value +
+                reverse_storage_ϵ[node.parent] * ex.partials_storage[k]
         end
         if node.type == Nonlinear.NODE_VARIABLE
             @inbounds output_ϵ[node.index] += reverse_storage_ϵ[k]
