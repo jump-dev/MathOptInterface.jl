@@ -7,12 +7,40 @@
 _no_hessian(op::MOI.Nonlinear._UnivariateOperator) = op.f′′ === nothing
 _no_hessian(op::MOI.Nonlinear._MultivariateOperator) = op.∇²f === nothing
 
+const _UNIVARIATE_IDS_WITHOUT_HESSIAN = Set(
+    id for (id, (_, _, f′′)) in
+    enumerate(Nonlinear.SYMBOLIC_UNIVARIATE_EXPRESSIONS) if
+    f′′ == :(nothing)
+)
+
+function _uses_builtin_operator_without_hessian(expr::Nonlinear.Expression)
+    return any(expr.nodes) do node
+        return node.type == Nonlinear.NODE_CALL_UNIVARIATE &&
+               node.index in _UNIVARIATE_IDS_WITHOUT_HESSIAN
+    end
+end
+
+function _uses_builtin_operator_without_hessian(model::Nonlinear.Model)
+    if model.objective !== nothing &&
+       _uses_builtin_operator_without_hessian(model.objective)
+        return true
+    end
+    for con in values(model.constraints)
+        if _uses_builtin_operator_without_hessian(con.expression)
+            return true
+        end
+    end
+    return any(_uses_builtin_operator_without_hessian, model.expressions)
+end
+
 function MOI.features_available(d::NLPEvaluator)
-    # Check if we are missing any hessians for user-defined operators, in which
-    # case we need to disable :Hess and :HessVec.
+    # Check if we are missing any hessians for user-defined operators or for
+    # built-in operators used in the model, in which case we need to disable
+    # :Hess and :HessVec.
     d.disable_2ndorder =
         any(_no_hessian, d.data.operators.registered_univariate_operators) ||
-        any(_no_hessian, d.data.operators.registered_multivariate_operators)
+        any(_no_hessian, d.data.operators.registered_multivariate_operators) ||
+        _uses_builtin_operator_without_hessian(d.data)
     if d.disable_2ndorder
         return [:Grad, :Jac, :JacVec]
     end
@@ -40,6 +68,7 @@ function MOI.initialize(d::NLPEvaluator, requested_features::Vector{Symbol})
     d.jac_storage = zeros(max(N, largest_user_input_dimension))
     d.constraints = _FunctionStorage[]
     d.last_x = fill(NaN, N)
+    d.last_parameters = copy(d.data.parameters)
     d.want_hess = :Hess in requested_features
     want_hess_storage = (:HessVec in requested_features) || d.want_hess
     coloring_storage = Coloring.IndexedSet(N)
@@ -337,7 +366,9 @@ function MOI.eval_hessian_lagrangian_product(d::NLPEvaluator, h, x, v, σ, μ)
     T = ForwardDiff.Partials{1,Float64}
     input_ϵ = reinterpret(T, d.input_ϵ)
     output_ϵ = reinterpret(T, d.output_ϵ)
-    for i in 1:length(x)
+    # `x` may be longer than the number of variables, see `_reverse_mode`.
+    N = length(d.ordered_variables)
+    for i in 1:N
         input_ϵ[i] = ForwardDiff.Partials((v[i],))
     end
     # forward evaluate all subexpressions once
@@ -400,7 +431,7 @@ function MOI.eval_hessian_lagrangian_product(d::NLPEvaluator, h, x, v, σ, μ)
             subexpr_reverse_values_ϵ[j],
         )
     end
-    for i in 1:length(x)
+    for i in 1:N
         h[i] += output_ϵ[i].values[1]
     end
     return

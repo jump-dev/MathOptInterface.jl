@@ -163,6 +163,8 @@ mutable struct NLPEvaluator <: MOI.AbstractNLPEvaluator
     # A cache of the last x. This is used to guide whether we need to re-run
     # reverse-mode automatic differentiation.
     last_x::Vector{Float64}
+    # The parameter values of the cache.
+    last_parameters::Vector{Float64}
 
     # Temporary storage for computing Jacobians. This is also used as temporary
     # storage for the input of multivariate functions.

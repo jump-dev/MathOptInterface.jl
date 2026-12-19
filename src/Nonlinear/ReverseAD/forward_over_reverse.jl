@@ -172,6 +172,19 @@ function _hessian_slice_inner(d, ex, ::Type{T}) where {T}
 end
 
 """
+    _scale_ϵ(p::ForwardDiff.Partials{N,T}, x::T) where {N,T}
+
+Return `p * x`, but keep the zero components of `p` at zero if `x` is not
+finite, instead of `0 * Inf = NaN`.
+"""
+@inline function _scale_ϵ(p::ForwardDiff.Partials{N,T}, x::T) where {N,T}
+    if isfinite(x)
+        return p * x
+    end
+    return ForwardDiff.Partials(map(v -> iszero(v) ? zero(T) : v * x, p.values))
+end
+
+"""
     _forward_eval_ϵ(
         d::NLPEvaluator,
         ex::Union{_FunctionStorage,_SubexpressionStorage},
@@ -212,6 +225,9 @@ function _forward_eval_ϵ(
             storage_ϵ[k] = subexpression_values_ϵ[node.index]
         elseif node.type == Nonlinear.NODE_PARAMETER
             storage_ϵ[k] = zero_ϵ
+        elseif node.type == Nonlinear.NODE_COMPARISON ||
+               node.type == Nonlinear.NODE_LOGIC
+            storage_ϵ[k] = zero_ϵ
         else
             @assert node.type != Nonlinear.NODE_MOI_VARIABLE
             ϵtmp = zero_ϵ
@@ -220,12 +236,12 @@ function _forward_eval_ϵ(
                 @inbounds ix = children_arr[c_idx]
                 @inbounds partial = ex.partials_storage[ix]
                 @inbounds storage_val = storage_ϵ[ix]
-                # TODO: This "if" statement can take 8% of the hessian
-                # evaluation time. Find a more efficient way.
-                if !isfinite(partial) && storage_val == zero_ϵ
+                if iszero(partial)
+                    # `storage_val` may be `NaN`, e.g., in the branch that
+                    # `ifelse` does not take.
                     continue
                 end
-                ϵtmp += storage_val * ex.partials_storage[ix]
+                ϵtmp += _scale_ϵ(storage_val, partial)
             end
             storage_ϵ[k] = ϵtmp
             if node.type == Nonlinear.NODE_CALL_MULTIVARIATE
@@ -244,8 +260,13 @@ function _forward_eval_ϵ(
                         anyzero = ifelse(sval * sval == zero(T), true, anyzero)
                     end
                     # By a quirk of floating-point numbers, we can have
-                    # anyzero == true && ForwardDiff.value(tmp_prod) != zero(T)
-                    if anyzero || n_children <= 2
+                    # anyzero == true && ForwardDiff.value(tmp_prod) != zero(T).
+                    # The other checks match the ones in `_forward_eval`.
+                    prod_value = ForwardDiff.value(tmp_prod)
+                    if anyzero ||
+                       iszero(prod_value) ||
+                       !isfinite(prod_value) ||
+                       n_children <= 2
                         for c_idx in children_idx
                             prod_others = one(ForwardDiff.Dual{TAG,T,N})
                             for c_idx2 in children_idx
@@ -287,6 +308,8 @@ function _forward_eval_ϵ(
                     if exponent == 2 && exponent_ϵ == zero_ϵ    # issue #3101
                         partials_storage_ϵ[ix1] = 2 * base_ϵ
                     elseif exponent == 1 && exponent_ϵ == zero_ϵ
+                        partials_storage_ϵ[ix1] = zero_ϵ
+                    elseif exponent == 0 && exponent_ϵ == zero_ϵ
                         partials_storage_ϵ[ix1] = zero_ϵ
                     else
                         partials_storage_ϵ[ix1] = ForwardDiff.partials(
@@ -358,7 +381,8 @@ function _forward_eval_ϵ(
                     node.index,
                     ex.forward_storage[child_idx],
                 )
-                partials_storage_ϵ[child_idx] = f′′ * storage_ϵ[child_idx]
+                partials_storage_ϵ[child_idx] =
+                    _scale_ϵ(storage_ϵ[child_idx], f′′)
             end
         end
     end
@@ -395,18 +419,32 @@ function _reverse_eval_ϵ(
            node.type == Nonlinear.NODE_LOGIC ||
            node.type == Nonlinear.NODE_COMPARISON ||
            node.type == Nonlinear.NODE_PARAMETER
+            # `reverse_storage_ϵ` is shared between expressions, and the
+            # children of this node read it.
+            reverse_storage_ϵ[k] = zero(ForwardDiff.Partials{N,T})
             continue
         end
         parent_value = scale * ex.reverse_storage[node.parent]
-        if !isfinite(ex.partials_storage[k]) && iszero(parent_value)
-            reverse_storage_ϵ[k] = zero(ForwardDiff.Partials{N,T})
-        else
+        partial = ex.partials_storage[k]
+        if iszero(parent_value)
+            # Drop `partials_storage_ϵ[k] * parent_value`, because
+            # `partials_storage_ϵ[k]` may not be finite.
+            if iszero(partial) || !isfinite(partial)
+                reverse_storage_ϵ[k] = zero(ForwardDiff.Partials{N,T})
+            else
+                reverse_storage_ϵ[k] = reverse_storage_ϵ[node.parent] * partial
+            end
+        elseif isfinite(partial) && isfinite(parent_value)
             reverse_storage_ϵ[k] = ForwardDiff._mul_partials(
                 partials_storage_ϵ[k],
                 reverse_storage_ϵ[node.parent],
                 parent_value,
-                ex.partials_storage[k],
+                partial,
             )
+        else
+            reverse_storage_ϵ[k] =
+                _scale_ϵ(partials_storage_ϵ[k], parent_value) +
+                _scale_ϵ(reverse_storage_ϵ[node.parent], partial)
         end
         if node.type == Nonlinear.NODE_VARIABLE
             @inbounds output_ϵ[node.index] += reverse_storage_ϵ[k]
