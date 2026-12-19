@@ -29,7 +29,7 @@ single pass through the tree by iterating forwards through the vector of stored
 nodes.
 """
 function _reverse_mode(d::NLPEvaluator, x)
-    if d.last_x == x
+    if d.last_x == x && d.last_parameters == d.data.parameters
         # Fail fast if the primal solution has not changed since last call.
         return
     end
@@ -76,6 +76,8 @@ function _reverse_mode(d::NLPEvaluator, x)
         resize!(d.last_x, length(x))
     end
     copyto!(d.last_x, x)
+    resize!(d.last_parameters, length(d.data.parameters))
+    copyto!(d.last_parameters, d.data.parameters)
     return
 end
 
@@ -155,7 +157,7 @@ function _forward_eval(
                 for c_idx in children_indices
                     @inbounds tmp_prod *= f.forward_storage[children_arr[c_idx]]
                 end
-                if tmp_prod == zero(T) || N <= 2
+                if tmp_prod == zero(T) || !isfinite(tmp_prod) || N <= 2
                     # This is inefficient if there are a lot of children.
                     # 2 is chosen as a limit because (x*y)/y does not always
                     # equal x for floating-point numbers. This can produce
@@ -195,11 +197,18 @@ function _forward_eval(
                 elseif exponent == 1
                     @inbounds f.forward_storage[k] = base
                     @inbounds f.partials_storage[ix1] = 1.0
+                elseif exponent == 0
+                    f.forward_storage[k] = pow(base, exponent)
+                    f.partials_storage[ix1] = zero(T)
                 else
                     f.forward_storage[k] = pow(base, exponent)
                     f.partials_storage[ix1] = exponent * pow(base, exponent - 1)
                 end
-                f.partials_storage[ix2] = f.forward_storage[k] * log(base)
+                if iszero(base) && exponent > 0
+                    f.partials_storage[ix2] = zero(T)
+                else
+                    f.partials_storage[ix2] = f.forward_storage[k] * log(base)
+                end
             elseif node.index == 5 # :/
                 @assert N == 2
                 idx1 = first(children_indices)
@@ -212,7 +221,7 @@ function _forward_eval(
                 @inbounds f.partials_storage[ix1] = recip_denominator
                 f.partials_storage[ix2] =
                     -numerator * recip_denominator * recip_denominator
-                f.forward_storage[k] = numerator * recip_denominator
+                f.forward_storage[k] = numerator / denominator
             elseif node.index == 6 # ifelse
                 @assert N == 3
                 idx1 = first(children_indices)

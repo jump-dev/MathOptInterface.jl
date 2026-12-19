@@ -1583,6 +1583,283 @@ function test_hessian_pow_constant_exponent_nonpositive_base()
     return
 end
 
+function test_hessian_nonfinite_partial_independent_of_chunk()
+    # The derivative of `sqrt(x[1])` at `x[1] = 0` is `Inf`, but the hessian
+    # entries without `x[1]` are finite.
+    x = MOI.VariableIndex.(1:17)
+    model = MOI.Nonlinear.Model()
+    s = Expr(:call, :+, x[2:end]...)
+    MOI.Nonlinear.set_objective(model, :(sqrt($(x[1]))^2 * $s + $s^2))
+    evaluator =
+        MOI.Nonlinear.Evaluator(model, MOI.Nonlinear.SparseReverseMode(), x)
+    MOI.initialize(evaluator, [:Grad, :Hess])
+    structure = MOI.hessian_lagrangian_structure(evaluator)
+    H = zeros(length(structure))
+    x_val = [0.0; fill(0.3, 16)]
+    MOI.eval_hessian_lagrangian(evaluator, H, x_val, 1.0, Float64[])
+    for ((i, j), h) in zip(structure, H)
+        if i != 1 && j != 1
+            @test h ≈ 2.0
+        end
+    end
+    return
+end
+
+function _hessian_of_lagrangian(model, x, x_val)
+    evaluator =
+        MOI.Nonlinear.Evaluator(model, MOI.Nonlinear.SparseReverseMode(), x)
+    MOI.initialize(evaluator, [:Grad, :Jac, :Hess])
+    structure = MOI.hessian_lagrangian_structure(evaluator)
+    H = zeros(length(structure))
+    μ = ones(length(model.constraints))
+    MOI.eval_hessian_lagrangian(evaluator, H, x_val, 1.0, μ)
+    return _dense_hessian(structure, H, length(x))
+end
+
+function _hessian_products(model, x, x_val)
+    evaluator =
+        MOI.Nonlinear.Evaluator(model, MOI.Nonlinear.SparseReverseMode(), x)
+    MOI.initialize(evaluator, [:HessVec])
+    n = length(x)
+    H = zeros(n, n)
+    μ = ones(length(model.constraints))
+    for i in 1:n
+        v = zeros(n)
+        v[i] = 1.0
+        MOI.eval_hessian_lagrangian_product(
+            evaluator,
+            view(H, :, i),
+            x_val,
+            v,
+            1.0,
+            μ,
+        )
+    end
+    return H
+end
+
+function test_hessian_parameter_change_same_x()
+    x, y = MOI.VariableIndex(1), MOI.VariableIndex(2)
+    model = MOI.Nonlinear.Model()
+    p = MOI.Nonlinear.add_parameter(model, 1.0)
+    MOI.Nonlinear.set_objective(model, :($p * $x^2 + $y))
+    MOI.Nonlinear.add_constraint(model, :($p * $x * $y), MOI.LessThan(1.0))
+    evaluator = MOI.Nonlinear.Evaluator(
+        model,
+        MOI.Nonlinear.SparseReverseMode(),
+        [x, y],
+    )
+    MOI.initialize(evaluator, [:Grad, :Jac, :Hess])
+    x_val = [2.0, 3.0]
+    @test MOI.eval_objective(evaluator, x_val) == 7.0
+    model[p] = 10.0
+    @test MOI.eval_objective(evaluator, x_val) == 43.0
+    g = zeros(2)
+    MOI.eval_objective_gradient(evaluator, g, x_val)
+    @test g == [40.0, 1.0]
+    c = zeros(1)
+    MOI.eval_constraint(evaluator, c, x_val)
+    @test c == [60.0]
+    structure = MOI.hessian_lagrangian_structure(evaluator)
+    H = zeros(length(structure))
+    MOI.eval_hessian_lagrangian(evaluator, H, x_val, 1.0, [1.0])
+    @test _dense_hessian(structure, H, 2) == [20.0 10.0; 10.0 0.0]
+    return
+end
+
+function test_hessian_product_underflow()
+    x = MOI.VariableIndex.(1:3)
+    model = MOI.Nonlinear.Model()
+    MOI.Nonlinear.set_objective(model, :($(x[1]) * $(x[2]) * $(x[3])))
+    for H in (
+        _hessian_of_lagrangian(model, x, fill(1e-120, 3)),
+        _hessian_products(model, x, fill(1e-120, 3)),
+    )
+        @test H == [0.0 1e-120 1e-120; 1e-120 0.0 1e-120; 1e-120 1e-120 0.0]
+    end
+    return
+end
+
+function test_division_subnormal_denominator()
+    x = MOI.VariableIndex.(1:2)
+    model = MOI.Nonlinear.Model()
+    MOI.Nonlinear.set_objective(model, :($(x[1]) / $(x[2])))
+    evaluator =
+        MOI.Nonlinear.Evaluator(model, MOI.Nonlinear.SparseReverseMode(), x)
+    MOI.initialize(evaluator, [:Grad])
+    @test MOI.eval_objective(evaluator, [1e-300, 1e-310]) ≈ 1e10
+    @test MOI.eval_objective(evaluator, [0.0, 1e-310]) == 0.0
+    return
+end
+
+function test_hessian_ifelse_branch_not_taken_is_nan()
+    x = MOI.VariableIndex.(1:2)
+    model = MOI.Nonlinear.Model()
+    MOI.Nonlinear.set_objective(
+        model,
+        :(ifelse($(x[1]) > 0, sqrt($(x[1])), -$(x[1])) * $(x[2])),
+    )
+    for H in (
+        _hessian_of_lagrangian(model, x, [-1.0, 2.0]),
+        _hessian_products(model, x, [-1.0, 2.0]),
+    )
+        @test H == [0.0 -1.0; -1.0 0.0]
+    end
+    return
+end
+
+function test_hessian_comparison_with_infinite_derivative()
+    x = MOI.VariableIndex.(1:2)
+    model = MOI.Nonlinear.Model()
+    MOI.Nonlinear.set_objective(
+        model,
+        :(ifelse(sqrt($(x[2])) < 1, $(x[1]), 0.0)^2 + $(x[1]) * $(x[2])),
+    )
+    for H in (
+        _hessian_of_lagrangian(model, x, [2.0, 0.0]),
+        _hessian_products(model, x, [2.0, 0.0]),
+    )
+        @test H == [2.0 1.0; 1.0 0.0]
+    end
+    return
+end
+
+function test_hessian_comparison_in_subexpression()
+    x = MOI.VariableIndex.(1:2)
+    model = MOI.Nonlinear.Model()
+    S = MOI.Nonlinear.add_expression(
+        model,
+        :(-ifelse($(x[1]) > 1, $(x[1])^2, $(x[1]))),
+    )
+    MOI.Nonlinear.set_objective(model, :(sqrt($(x[2])) + $S))
+    for H in (
+        _hessian_of_lagrangian(model, x, [2.0, 0.0]),
+        _hessian_products(model, x, [2.0, 0.0]),
+    )
+        @test H[1, 1] == -2.0
+        @test H[1, 2] == H[2, 1] == 0.0
+        @test !isfinite(H[2, 2])
+    end
+    return
+end
+
+function test_hessian_univariate_infinite_second_derivative()
+    y, x, z = MOI.VariableIndex.(1:3)
+    model = MOI.Nonlinear.Model()
+    MOI.Nonlinear.set_objective(model, :(sqrt($y) + $x * $y + $x^2 + $z^2))
+    expected = [0.0 1.0 0.0; 1.0 2.0 0.0; 0.0 0.0 2.0]
+    for vars in ([y, x, z], [x, y, z])
+        perm = [findfirst(==(v), [y, x, z]) for v in vars]
+        x_val = [v == y ? 0.0 : 1.0 for v in vars]
+        iy = findfirst(==(y), vars)
+        for H in (
+            _hessian_of_lagrangian(model, vars, x_val),
+            _hessian_products(model, vars, x_val),
+        )
+            @test !isfinite(H[iy, iy])
+            H[iy, iy] = 0.0
+            @test H == expected[perm, perm]
+        end
+    end
+    return
+end
+
+function test_pow_zero_base()
+    x = MOI.VariableIndex.(1:2)
+    for (f, x_val, expected) in (
+        (:($(x[1])^$(x[2])), [0.0, 2.0], [0.0, 0.0]),
+        (:($(x[1])^0.0 * $(x[2])), [0.0, 1.7], [0.0, 1.0]),
+    )
+        model = MOI.Nonlinear.Model()
+        MOI.Nonlinear.set_objective(model, f)
+        evaluator =
+            MOI.Nonlinear.Evaluator(model, MOI.Nonlinear.SparseReverseMode(), x)
+        MOI.initialize(evaluator, [:Grad])
+        g = zeros(2)
+        MOI.eval_objective_gradient(evaluator, g, x_val)
+        @test g == expected
+    end
+    model = MOI.Nonlinear.Model()
+    MOI.Nonlinear.set_objective(model, :($(x[1])^0.0 * $(x[2])))
+    @test _hessian_of_lagrangian(model, x, [0.0, 1.7]) == zeros(2, 2)
+    return
+end
+
+function test_hessian_nonlinear_condition_under_linear_parent()
+    x = MOI.VariableIndex.(1:3)
+    model = MOI.Nonlinear.Model()
+    MOI.Nonlinear.set_objective(
+        model,
+        :($(x[1]) + ifelse(sin($(x[1])) > 0, $(x[2]), $(x[3]))),
+    )
+    @test _hessian_of_lagrangian(model, x, [0.5, 2.0, 3.0]) == zeros(3, 3)
+    model = MOI.Nonlinear.Model()
+    S = MOI.Nonlinear.add_expression(
+        model,
+        :(2 * ifelse($(x[1]) * $(x[2]) > 0, $(x[2]), $(x[3]))),
+    )
+    MOI.Nonlinear.set_objective(model, :($S))
+    @test _hessian_of_lagrangian(model, x, [0.5, 2.0, 3.0]) == zeros(3, 3)
+    return
+end
+
+function test_builtin_operator_without_hessian()
+    x = MOI.VariableIndex(1)
+    for op in (:asec, :acsc, :asecd, :acscd, :acsch, :trigamma)
+        model = MOI.Nonlinear.Model()
+        MOI.Nonlinear.set_objective(model, :($op($x)))
+        evaluator = MOI.Nonlinear.Evaluator(
+            model,
+            MOI.Nonlinear.SparseReverseMode(),
+            [x],
+        )
+        @test !(:Hess in MOI.features_available(evaluator))
+        @test !(:HessVec in MOI.features_available(evaluator))
+    end
+    model = MOI.Nonlinear.Model()
+    MOI.Nonlinear.set_objective(model, :(sin($x)))
+    evaluator =
+        MOI.Nonlinear.Evaluator(model, MOI.Nonlinear.SparseReverseMode(), [x])
+    @test :Hess in MOI.features_available(evaluator)
+    return
+end
+
+function test_hessian_product_x_longer_than_variables()
+    x, y = MOI.VariableIndex(1), MOI.VariableIndex(2)
+    model = MOI.Nonlinear.Model()
+    MOI.Nonlinear.set_objective(model, :($x^2 * $y^2))
+    for features in ([:HessVec], [:Hess, :HessVec])
+        evaluator = MOI.Nonlinear.Evaluator(
+            model,
+            MOI.Nonlinear.SparseReverseMode(),
+            [x, y],
+        )
+        MOI.initialize(evaluator, features)
+        h = fill(NaN, 5)
+        x_val = [1.0, 2.0, 7.0, 8.0, 9.0]
+        v = [1.0, 0.0, 5.0, 5.0, 5.0]
+        MOI.eval_hessian_lagrangian_product(evaluator, h, x_val, v, 1.0, [])
+        @test h == [8.0, 8.0, 0.0, 0.0, 0.0]
+    end
+    return
+end
+
+function test_eval_hessian_objective_max_sense()
+    x = MOI.VariableIndex(1)
+    model = MOI.Nonlinear.Model()
+    MOI.Nonlinear.set_objective(model, :($x^3))
+    MOI.set(model, MOI.ObjectiveSense(), MOI.MAX_SENSE)
+    evaluator =
+        MOI.Nonlinear.Evaluator(model, MOI.Nonlinear.SparseReverseMode(), [x])
+    MOI.initialize(evaluator, [:Hess])
+    H = zeros(1)
+    MOI.eval_hessian_objective(evaluator, H, [2.0])
+    @test H == [-12.0]
+    MOI.eval_hessian_lagrangian(evaluator, H, [2.0], 1.0, Float64[])
+    @test H == [-12.0]
+    return
+end
+
 end  # module
 
 TestReverseAD.runtests()
