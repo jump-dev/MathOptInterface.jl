@@ -51,6 +51,13 @@ jobs:
             downgrade: false
             depwarn: error
         include:
+          - moi_test_modules: 'Invalidations'
+            machine:
+              version: '1.13.4'
+              os: ubuntu-latest
+              arch: x64
+              downgrade: false
+              depwarn: error
           - moi_test_modules: 'JuliaC'
             machine:
               version: '1'
