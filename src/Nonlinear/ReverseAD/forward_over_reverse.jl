@@ -237,7 +237,7 @@ function _forward_eval_ϵ(
                 @inbounds partial = ex.partials_storage[ix]
                 @inbounds storage_val = storage_ϵ[ix]
                 if iszero(partial)
-                    # `storage_val` may be `NaN`, e.g., in the branch that
+                    # `storage_val` may be `NaN`, for example, in the branch that
                     # `ifelse` does not take.
                     continue
                 end
