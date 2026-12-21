@@ -492,6 +492,7 @@ function test_SymbolicAD_Evaluator_squared()
     MOI.initialize(evaluator, [:Grad, :Jac, :Hess])
     x = [3.0]
     f = MOI.eval_objective(evaluator, x)
+    @test isempty(MOI.jacobian_structure(evaluator))
     @test f == 3.0^2
     ∇f = zeros(1)
     MOI.eval_objective_gradient(evaluator, ∇f, x)
