@@ -271,8 +271,21 @@ function _compute_hessian_sparsity(
     stack = Tuple{Int,Int}[]
     # Map from child_group_index to variable indices
     child_group_variables = Dict{Int,Set{Int}}()
+    # Nodes below a comparison or a logical operator do not contribute to the
+    # hessian.
+    in_condition = falses(length(nodes))
     for (k, node) in enumerate(nodes)
         @assert node.type != Nonlinear.NODE_MOI_VARIABLE
+        if node.parent > 0
+            parent_type = nodes[node.parent].type
+            in_condition[k] =
+                in_condition[node.parent] ||
+                parent_type == Nonlinear.NODE_COMPARISON ||
+                parent_type == Nonlinear.NODE_LOGIC
+        end
+        if in_condition[k]
+            continue
+        end
         if input_linearity[k] == CONSTANT
             continue  # No hessian contribution from constant nodes
         end

@@ -848,11 +848,15 @@ function eval_multivariate_gradient(
             g[1] = one(T)
         elseif x[2] == T(2)
             g[1] = T(2) * x[1]
+        elseif iszero(x[2])
+            g[1] = zero(T)
         else
             g[1] = x[2] * _nan_pow(x[1], x[2] - one(T))
         end
         if x[1] > zero(T)
             g[2] = _nan_pow(x[1], x[2]) * log(x[1])
+        elseif iszero(x[1]) && x[2] > zero(T)
+            g[2] = zero(T)
         else
             g[2] = T(NaN)
         end

@@ -211,6 +211,7 @@ end
 function MOI.eval_hessian_objective(evaluator::Evaluator, H, x)
     start = time()
     MOI.eval_hessian_objective(evaluator.backend, H, x)
+    H .*= _objective_sign(evaluator.model.objective_sense)
     evaluator.eval_hessian_objective_timer += time() - start
     return
 end
