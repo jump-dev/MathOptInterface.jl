@@ -12,9 +12,9 @@ In this tutorial we demonstrate how to use MathOptInterface to solve the
 binary-constrained knapsack problem:
 ```math
 \begin{aligned}
-\max \; & c^\top x       \\
-s.t. \; & w^\top x \le C \\
-        & x_i \in \{0,1\},\quad \forall i=1,\ldots,n
+       \max \; & c^\top x       \\
+\text{s.t.} \; & w^\top x \le C \\
+               & x_i \in \{0,1\},\quad \forall i=1,\ldots,n
 \end{aligned}
 ```
 
