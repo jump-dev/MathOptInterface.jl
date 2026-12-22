@@ -151,30 +151,31 @@ on the solver package.
 
 Your package should have the following structure:
 ```
-/.github
-    /workflows
-        ci.yml
-        format_check.yml
-        TagBot.yml
-/gen
-    gen.jl  # Code to wrap the C API
-/src
-    NewSolver.jl
-    /gen
-        libnewsolver_api.jl
-        libnewsolver_common.jl
-    /MOI_wrapper
-        MOI_wrapper.jl
-        other_files.jl
-/test
-    runtests.jl
-    /MOI_wrapper
-        MOI_wrapper.jl
-.gitignore
-.JuliaFormatter.toml
-README.md
-LICENSE.md
-Project.toml
+<package>
+├── .github/
+│   └── workflows/
+│       ├── ci.yml
+│       ├── format_check.yml
+│       └── TagBot.yml
+├── gen/
+│   └── gen.jl  # Code to wrap the C API
+├── src/
+│   ├── NewSolver.jl
+│   ├── gen/
+│   │   ├── libnewsolver_api.jl
+│   │   └── libnewsolver_common.jl
+│   └── MOI_wrapper/
+│       ├── MOI_wrapper.jl
+│       └── other_files.jl
+├── test/
+│   ├── runtests.jl
+│   └── MOI_wrapper/
+│       └── MOI_wrapper.jl
+├── .gitignore
+├── .JuliaFormatter.toml
+├── README.md
+├── LICENSE.md
+└── Project.toml
 ```
 
  * The `/.github` folder contains the scripts for GitHub actions. The easiest
