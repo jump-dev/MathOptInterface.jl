@@ -396,8 +396,6 @@ function Base.write(io::IO, model::Model{T}) where {T}
     _write_indicator_constraints(io, model, MOI.GreaterThan{T}, variable_names)
     _write_constraints(io, model, MOI.EqualTo{T}, variable_names)
     _write_indicator_constraints(io, model, MOI.EqualTo{T}, variable_names)
-    _write_constraints(io, model, MOI.Interval{T}, variable_names)
-    _write_indicator_constraints(io, model, MOI.Interval{T}, variable_names)
     println(io, "Bounds")
     CI = MOI.ConstraintIndex{MOI.VariableIndex,MOI.ZeroOne}
     for x in MOI.get(model, MOI.ListOfVariableIndices())

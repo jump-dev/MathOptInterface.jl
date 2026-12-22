@@ -45,7 +45,6 @@ function test_comprehensive_write()
         c5: 1.1x + 0.0 <= 5.1
         c6: 1.3x + -1.4 >= -0.1
         c7: 1.5a + 1.6 == 0.2
-        c8: 1.7a + 1.8 in Interval(0.3, 0.4)
         x in ZeroOne()
         y in Integer()
         c11: [x, y, z] in SOS1{Float64}([1.0, 2.0, 3.0])
@@ -60,7 +59,6 @@ function test_comprehensive_write()
           "c5: 1.1 x <= 5.1\n" *
           "c6: -1.4 + 1.3 x >= -0.1\n" *
           "c7: 1.6 + 1.5 a = 0.2\n" *
-          "c8: 0.3 <= 1.8 + 1.7 a <= 0.4\n" *
           "Bounds\n" *
           "a free\n" *
           "-1 <= x <= 2\n" *
@@ -382,7 +380,7 @@ function test_quadratic_constraint_complicated()
         model,
         """
         variables: x, y
-        c: 1.1 * x + 1.2 * y + -1.1 * x * x + 1.5*x*y + 1.3 in Interval(-1.1, 1.4)
+        c: 1.1 * x + 1.2 * y + -1.1 * x * x + 1.5*x*y + 1.3 in LessThan(1.4)
         """,
     )
     MOI.write_to_file(model, LP_TEST_FILE)
@@ -390,7 +388,7 @@ function test_quadratic_constraint_complicated()
           "minimize\n" *
           "obj: 0\n" *
           "subject to\n" *
-          "c: -1.1 <= 1.3 + 1.1 x + 1.2 y + [ -1.1 x ^ 2 + 1.5 x * y ] <= 1.4\n" *
+          "c: 1.3 + 1.1 x + 1.2 y + [ -1.1 x ^ 2 + 1.5 x * y ] <= 1.4\n" *
           "Bounds\n" *
           "x free\n" *
           "y free\n" *
@@ -710,28 +708,6 @@ function test_default_bound_double_bound()
         MOI.ConstraintSet(),
         MOI.ConstraintIndex{F,MOI.LessThan{Float64}}(x.value),
     ) == MOI.LessThan(-1.0)
-    return
-end
-
-function test_infinite_interval()
-    model = LP.Model()
-    x = MOI.add_variable(model)
-    MOI.add_constraint(model, 1.0 * x, MOI.Interval(-Inf, Inf))
-    MOI.add_constraint(model, 1.0 * x, MOI.Interval(-Inf, 1.0))
-    MOI.add_constraint(model, 1.0 * x, MOI.Interval(2.0, Inf))
-    MOI.add_constraint(model, 1.0 * x, MOI.Interval(3.0, 4.0))
-    @test sprint(write, model) ==
-          "minimize\n" *
-          "obj: 0\n" *
-          "subject to\n" *
-          "c1: -inf <= 1 x1 <= inf\n" *
-          "c2: -inf <= 1 x1 <= 1\n" *
-          "c3: 2 <= 1 x1 <= inf\n" *
-          "c4: 3 <= 1 x1 <= 4\n" *
-          "Bounds\n" *
-          "x1 free\n" *
-          "End\n"
-
     return
 end
 
