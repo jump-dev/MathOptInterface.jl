@@ -72,6 +72,20 @@ solve the model and query the solution.
 abstract type AbstractOptimizer <: ModelLike end
 
 """
+    coefficient_type(layer)
+
+Return the coefficient type that the constructor `layer` writes to its inner
+model. Implement this method for a layer that may need an automatic cache.
+[`layers`](@ref) queries it when that cache is needed. A single bridge optimizer
+delegates the query to its bridge type.
+
+```julia
+MOI.coefficient_type(::Type{<:MyLayer{T}}) where {T} = T
+```
+"""
+function coefficient_type end
+
+"""
     optimize!(optimizer::AbstractOptimizer)
 
 Optimize the problem contained in `optimizer`.

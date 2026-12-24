@@ -19,6 +19,11 @@ for filename in readdir(joinpath(@__DIR__, "bridges"); join = true)
     end
 end
 
+for BT in
+    (FreeBridge, RSOCtoPSDBridge, SetMapBridge, VectorizeBridge, ZerosBridge)
+    @eval MOI.coefficient_type(::Type{<:$BT{T}}) where {T} = T
+end
+
 """
     add_all_bridges(model, ::Type{T}) where {T}
 

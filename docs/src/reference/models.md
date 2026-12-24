@@ -70,6 +70,11 @@ OptimizerWithAttributes
 optimize!
 optimize!(::ModelLike, ::ModelLike)
 instantiate
+layers
+inner_bridge_type
+without_inner_bridge
+requires_incremental_interface
+coefficient_type
 default_cache
 ```
 
