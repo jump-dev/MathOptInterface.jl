@@ -63,6 +63,22 @@ end
 test_lazy_map_Int() = _test_lazy_map(Int)
 test_lazy_map_Float64() = _test_lazy_map(Float64)
 
+function test_VectorLazyMap_getindex_multiple()
+    v = MOI.Utilities.lazy_map(Float64, abs2, [2, 3, 4])
+    for I in (2:3, [2, 3], [false, true, true])
+        @test v[I] isa Vector{Float64}
+        @test v[I] == [9, 16]
+    end
+    @test v[:] == [4, 9, 16]
+    @test isempty(v[1:0])
+    @test view(v, 2:3) == [9, 16]
+    @test_throws BoundsError v[2:4]
+    # `sum` can be called on a vector so this would silently return 5
+    v = MOI.Utilities.lazy_map(Int, sum, [2, 3])
+    @test v[1:2] == [2, 3]
+    return
+end
+
 end  # module
 
 TestLazyIterators.runtests()
