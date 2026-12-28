@@ -95,6 +95,9 @@ function Iterators.reverse(it::AnyLazyMap{T}) where {T}
     return lazy_map(T, it.f, Iterators.reverse(it.data))
 end
 
-function Base.getindex(it::AnyLazyMap, i)
+# `i` is restricted to `Integer` so that indexing a `VectorLazyMap` by a range or
+# a vector uses the fallback for `AbstractVector`, which maps each element,
+# instead of calling `it.f` with a vector.
+function Base.getindex(it::AnyLazyMap, i::Integer)
     return it.f(getindex(it.data, i))
 end
